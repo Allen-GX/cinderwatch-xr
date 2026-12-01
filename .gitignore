@@ -1,0 +1,42 @@
+# Gradle files
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local configuration file (sdk path, etc)
+local.properties
+.agents/
+.pico/
+
+# Log/OS Files
+*.log
+.DS_Store
+
+# Android Studio generated files and folders
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.idsig
+output.json
+
+# IntelliJ
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+
+# Keystore & Secrets
+*.jks
+*.keystore
+*.pem
+.env
+secrets/
+google-services.json
+
+# Large reference media & local captures
+reference-cinderwatch/media/gameplay-20s.mp4
+shots/
+*.hprof
