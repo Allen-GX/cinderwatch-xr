@@ -1,0 +1,67 @@
+{
+  "biomes": [
+    {
+      "index": 0,
+      "key": "ashen",
+      "name": "Ashen Pass",
+      "json": "cinderwatch3d/biomes/biome_0_ashen.json",
+      "glb": "cinderwatch3d/biomes/biome_0_ashen.glb"
+    },
+    {
+      "index": 1,
+      "key": "frost",
+      "name": "Frostfall",
+      "json": "cinderwatch3d/biomes/biome_1_frost.json",
+      "glb": "cinderwatch3d/biomes/biome_1_frost.glb"
+    },
+    {
+      "index": 2,
+      "key": "fen",
+      "name": "Mirefen",
+      "json": "cinderwatch3d/biomes/biome_2_fen.json",
+      "glb": "cinderwatch3d/biomes/biome_2_fen.glb"
+    },
+    {
+      "index": 3,
+      "key": "ember",
+      "name": "Emberscar",
+      "json": "cinderwatch3d/biomes/biome_3_ember.json",
+      "glb": "cinderwatch3d/biomes/biome_3_ember.glb"
+    },
+    {
+      "index": 4,
+      "key": "dunes",
+      "name": "Duskmesa",
+      "json": "cinderwatch3d/biomes/biome_4_dunes.json",
+      "glb": "cinderwatch3d/biomes/biome_4_dunes.glb"
+    }
+  ],
+  "units": [
+    "footman",
+    "skel",
+    "rat",
+    "slime",
+    "knight",
+    "bat",
+    "ghoul",
+    "wolf",
+    "spider",
+    "scarab",
+    "bomber",
+    "wraith",
+    "toad",
+    "wisp",
+    "drummer",
+    "gargoyle",
+    "necro",
+    "mummy",
+    "brute",
+    "golem",
+    "brood",
+    "giant",
+    "jotun",
+    "queen",
+    "colossus",
+    "king"
+  ]
+}

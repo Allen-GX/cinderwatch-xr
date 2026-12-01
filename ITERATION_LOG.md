@@ -1,83 +1,63 @@
 # CinderwatchXR 迭代日志（ITERATION_LOG.md）
 
-> 记录用户需求、架构决策、工程实现、踩坑排查与真机实测的完整迭代轨迹。
+> 完整记录与用户的每一次交互反馈、架构迭代、真机踩坑排查与验收证据。
 
 ---
 
-## Iteration 0 — 需求立项、上游源码分析与架构定型（2026-12-01 20:04–20:09）
-
-### 用户需求
-- 参考 GitHub 项目 `kevintngo/cinderwatch`，拉取到本地，初始化 Git 仓库与工程经验 Markdown，将与用户及 AI 自身的全部迭代过程持续记录在文档中。
-- 自主评估并决策：是原生放入 PICO Volume 应用，还是全功能移植进 PICO Volume，目标是交付一个 **可交互、100% 还原原工程质感** 的 APK。
-- 重点改造：**原 HTML 上的鼠标点击事件交互改为 PICO 眼手交互（Eye+Hand）**。
-- 真机 ADB（`PB3310PGL7200055B`）已连接，可直接安装并空间截图调试，全程自主决策闭环。
-
-### 调查发现与关键决策
-1. **拉取上游仓库**：克隆 `https://github.com/kevintngo/cinderwatch.git` 到 `reference-cinderwatch/`（MIT 许可，含 Three.js r170、20 个 JS 源码模块共 ~420 KB，以及 `screenshot.jpg` / `biomes.jpg` / `crumble.jpg` 视觉基准）。
-2. **渲染管线剖析（`src/20-post.js`）**：确认 Cinderwatch 独特微缩质感高度依赖 9-pass 自定义 HDR WebGL2 管线（深度重建 SSAO + 12 光源体积地雾 + 40-tap 深度移轴景深 + 双尺度 6-pass 高斯 Bloom + ACES 色调映射 + 8×8 Bayer 有序抖动 + 像素锐利上采样 + 胶片颗粒）。
-3. **真机能力核验**：
-   - `pico-cli doctor` 确认本机 PICO Spatial SDK `6.2.8` 工具链健康。
-   - 真机 `PB3310PGL7200055B`（PICO Swan）内置 **Chromium WebView `138.70.18-rc`**，完整支持硬件加速 WebGL2 + HalfFloat + DepthTexture + Web Audio。
-4. **架构决策**：放弃会丢失全部后处理质感的 ECS 重写路线，选择 **PICO Volumetric (`style=2`) 原生承载原版 WebGL2 引擎 + 程序化 3D 体积微缩沙盘框体 & 漂浮余烬（`SpatialView`） + 深度 XR 眼手交互改造（JS + Kotlin 双层桥接） + 外部 SpatialUI `Augment` 快捷指挥坞**。
-5. **工程初始化**：使用 `pico-cli project create --template volumetric --sdk 6.2.8` 生成 `com.allenxr.cinderwatchxr` 工程骨架，初始化 Git（`main` 分支，提交身份 `AllenXR`，commit `a9125ed`），并建立 `PROJECT.md`、`ITERATION_LOG.md`、`AGENTS.md`。
+## Iteration 0 — 需求立项与上游分析（2026-12-01 20:04–20:09）
+- **用户需求**：参考 `kevintngo/cinderwatch` 拉到本地，初始化 Git 与工程经验文档并持续记录迭代过程；自主决策原生放进 PICO Volume 或全功能移植，重点将 HTML 鼠标交互改为眼手交互，借助已连接真机调试并交付 APK。
+- **动作**：克隆 `kevintngo/cinderwatch` 至 `reference-cinderwatch/`；使用 `pico-cli project create --template volumetric --sdk 6.2.8` 初始化 `CinderwatchXR`（包名 `com.allenxr.cinderwatchxr`）；初始化 Git（`main` 分支，commit `a9125ed`）。
 
 ---
 
-## Iteration 1 — XR 眼手交互引擎改造与 Volumetric 初版构建（2026-12-01 20:09–20:17）
-
-### 改动内容
-1. **Web 侧 XR 眼手改造（`web-src/` + `tools/build_web.py`）**：
-   - `web-src/72-ui.js`：启用 `window.__CW_XR = true`，解耦 Gaze Hover 与 Pinch Tap（不再因触控式捏合锁死 `U.touch` 导致 Hover 消失）；增加 28dp 地面 / 44dp 塔基防捏合抖动死区与按下锚点结算；扩大 `pickPad` 与按钮热区；新增原版像素风暗金空间准星；更新全部 HUD 提示为 XR 眼手文案。
-   - `web-src/95-xr-bridge.js`：在闭包内暴露 `window.__cwXR`（支持 Hover/Leave、摇杆缩放、AI 托管切换、暂停、倍速、召波、镜头缩放/追焦、静音、5 大地貌真实崩塌重组切换、自动解锁 Web Audio、4Hz 状态推送）。
-   - `tools/build_web.py`：合并上游 19 个模块与 `web-src/` 覆盖项并内联 Three.js r170，生成 `app/src/main/assets/cinderwatch/index.html`（1.12 MB，通过 Node JS 语法校验）。
-2. **Android / PICO Spatial 侧实现**：
-   - `DioramaFrameScene.kt`：用 `MeshResource.createBox` + `PhysicallyBasedMaterial` + `UnlitMaterial` 构建 3D 黑曜石暗金立体画框、黄铜角徽、发光内沿与 24 颗漂浮 3D 余烬粒子（随地貌变色，不挂碰撞体以免拦截射线）。
-   - `CinderwatchWebView.kt`：硬件加速 WebView + `https://cinderwatch.local/` 合成本地源 + `onGenericMotionEvent` 桥接 Hover 与 Scroll + `@JavascriptInterface` 状态回传。
-   - `HomeVolume.kt`：组合 `SpatialView` + `AndroidView` + 底部外部 `Augment(BottomFront)` 指挥坞（零 Material3，全量配置 Compose 语义描述与 `testTag`）。
-3. **编译踩坑与修复**：
-   - 发现 `DioramaFrameScene.kt` 中 `DirectionalLightComponent()` 在 SDK `6.2.8` 无无参构造，改为 `DirectionalLightComponent(rgbColor(...), intensity, false)` 后 `assembleDebug` 编译通过。
-   - 初始化无障碍合约并通过 `pico-cli accessibility project-audit`（0 error / 0 warning）。
-
-### 真机首测发现（`shots/cw_probe1.png`）
-- 首次装机拉起成功，0 崩溃，但空间截图显示 **3D 黑曜石黄铜外框和漂浮余烬渲染精美，中央区域却是纯黑**。
-- **根因定位**：查证 `spatial-sdk-guideline/reference/coordinates-and-units.md` 确认：Compose 2D 空间原点在 Volumetric 容器**背板**（`z = -depth/2`），而 `SpatialView` 原点在容器**中心**（`z = 0`）。因此 `rear_backing`（`z = -0.048m`）反而位于 WebView 前方 13cm，彻底遮挡了后台正在渲染的 Cinderwatch 画面。
-- 同时发现日志中存在 `favicon.ico` 404 报错噪音。
+## Iteration 1–3（v1.0 WebView 方案，已归档为标签 `v1.0-webview-archive`）（2026-12-01 20:09–20:26）
+- **实现**：基于 Chromium WebView `138.70.18-rc` 原生承载原版 9-pass WebGL2 引擎，外围搭建 3D 黑曜石黄铜画框与漂浮余烬，改造 `web-src/72-ui.js` 眼手防抖与像素准星，并定制专属 3D 分层像素烽火启动图标（`tools/make_icons.py`）。
+- **真机排查**：定位并修复 Volumetric 容器 Compose背板 Z 轴原点偏移（通过 `LocalPhysicalLengthConverter` 对齐至中心），通过无障碍审计并产出 `CinderwatchXR-v1.0.0-PICO-Volume.apk`（commit `a7f3a20`）。
 
 ---
 
-## Iteration 2 — 修复 Volumetric Z 轴对齐、精准贴合 3D 框体并首现真机实景（2026-12-01 20:18–20:20）
+## Iteration 4 — 用户真机佩戴反馈与彻底重构决策（2026-12-01 20:29–20:43）
 
-### 改动内容
-1. `AndroidManifest.xml`：调整 Volumetric 尺寸为更符合单眼自然视野的 `1.44x0.84x0.30` 米（半深 `0.15m`）。
-2. `HomeVolume.kt`：引入 `LocalPhysicalLengthConverter.current`，将 WebView 通过 `.zOffset { converter.lengthToDp(0.15f, LengthUnit.Meters).toPx() }` 精准安置到容器几何中心 `z = 0.000m`（位于背板前 5.2cm、3D 外框前缘内凹 3.6cm），并用 `converter.lengthToDp(0.062f, LengthUnit.Meters)` 精确对齐内沿金边。
-3. `DioramaFrameScene.kt`：同步将外框缩放到 `1.40m × 0.80m`，与容器内沿严丝合缝。
-4. `CinderwatchWebView.kt`：为 `favicon.ico` 返回 `204 No Content`；每 5 秒输出一行结构化 `[State]` 遥测日志（地貌、波次、金币、塔数、FPS、音频解锁态）。
+### 用户真机反馈
+> 「能眼手交互，但分辨率太低了，也太卡了。而且有个最大的问题，你这虽然是 volume，但也就外面多几个方块，本质还是在 2D 操作这个游戏啊，我是想你在 3D 的 volume 中，或者 Portal 传送门形态中，实现有 3D 深度感的真 3D 应用。重构！仔细思考如何最低成本移植改造。」
 
-### 真机实测结果（`shots/cw_probe2.png`、`shots/cw_clean.png`）
-- **100% 还原出原版 Duskmesa 战场质感**！微缩移轴景深、炽烈 HDR Bloom 烽火、Bayer 抖动、瀑布、棕榈树、44 名怪物交火、像素 HUD（`Pinch a pad to take over`）全部清晰呈现，且四边与 3D 黄铜内沿毫米级贴合！
-- 实测遥测：`50–58 fps`（`958x521`），`audioReady=true` 自动解锁，0 崩溃。
-- `pico-cli interact query` 验证全部 12 个底部 `Augment` 指挥坞按钮与 WebView/SpatialView 均正确暴露在无障碍树中。
+### 架构重构决策
+1. **先打安全标签**：`git tag v1.0-webview-archive`，完整保留 v1.0 记录方便回溯。
+2. **最低成本真 3D 移植方案**：
+   - 编写无头 Node.js 导出管线 [tools/export_cinderwatch_3d.mjs](tools/export_cinderwatch_3d.mjs)，直接运行原工程 `buildBoard`、`blueprint` 与 `RIG_CAPTURE` 钩子，将 **5 大地貌浮空岛、12 个防御塔等级模型、26 个怪物/Boss/步兵模型** 连同程序化细节纹理、地貌积雪/青苔/岩浆覆盖与自发光通道全部烘焙为标准 glTF 2.0 `.glb` + 精确路网/塔基/高度场 JSON。
+   - **彻底删除 WebView**，改用纯原生 Kotlin Spatial ECS：
+     - [BiomeData.kt](app/src/main/java/com/allenxr/cinderwatchxr/content/BiomeData.kt)：加载 5 地貌 JSON、73×73 双线性高度场与 12 塔挂载点。
+     - [CinderwatchAudio.kt](app/src/main/java/com/allenxr/cinderwatchxr/content/CinderwatchAudio.kt)：原生 `AudioTrack` 22.05 kHz 程序化音效与篝火风声合成器。
+     - [CinderwatchSim.kt](app/src/main/java/com/allenxr/cinderwatchxr/content/CinderwatchSim.kt)：完整原生塔防仿真（AI 托管、4 塔×3 级、20 怪物+5 Boss、波次推进、3D 崩塌重组切换地貌）。
+     - [CinderwatchScene.kt](app/src/main/java/com/allenxr/cinderwatchxr/content/CinderwatchScene.kt)：纯 3D 浮空微缩沙盘（`1.32m × 0.86m × 1.32m` Volume）、11 座带原生碰撞与眼动高亮的 3D 石塔基、单位 GLB 对象池、3D 贴地射程圈、3D 火箭/重炮/连锁闪电/瀑布/天气特效。
+     - [HomeVolume.kt](app/src/main/java/com/allenxr/cinderwatchxr/content/HomeVolume.kt)：直连 3D 塔基的 `detectSpatialTapGesture` + 360° 沙盘旋转/倾角 `detectSpatialDragGesture` + 双手缩放 `detectSpatialScaleGesture` + 顶部/底部外部 SpatialUI `Augment`。
+3. **首跑踩坑与修复**：
+   - 发现 `Entity.setParent(null)` 编译不通过 → 直接用 `entity.destroy()`。
+   - 真机首跑报错 `You can't construct ModelComponent with a closed UnlitMaterial` → 将 `CinderwatchScene` 所有跨帧共享 Mesh/Material 调用 `.toGlobal()` 并在 `destroy()` 统一 `.close()`，立刻 0 崩溃点亮真 3D 浮空沙盘（`shots/v2_ashen.png`）。
 
 ---
 
-## Iteration 3 — 专属 3D 像素烽火图标、眼手防抢占加固与全链路真机闭环验收（2026-12-01 20:21–20:25）
+## Iteration 5 — 水平转盘轴修复、精致空塔基信标与 90 FPS 深度性能攻坚（2026-12-01 20:44–20:53）
 
-### 改动内容
-1. **定制专属 Cinderwatch XR 3D 分层启动图标（`tools/make_icons.py`）**：替换模板默认蓝方块，生成黑曜石城垛背景层（`icon_3d_layer_0.png`）+ 像素烈焰烽火前景层（`icon_3d_layer_1.png`）+ 组合高分图标（`ic_spatial_launcher.png`）。
-2. **眼手手势防抢占加固（`CinderwatchWebView.kt`）**：覆写 `onTouchEvent`，在 `ACTION_DOWN` 时调用 `parent?.requestDisallowInterceptTouchEvent(true)` 并获取焦点，彻底防止父容器在用户捏合拖拽平移或双捏缩放时截断手势。
-3. **地貌切换体验完善（`web-src/95-xr-bridge.js` & `HomeVolume.kt`）**：暂停态下点击切换地貌会自动恢复运行以流畅播放崩塌重组动画；微调 `CommanderAugmentDock` 按钮宽度与间距使其更紧凑精致。
+### 问题排查与专项优化
+1. **修复沙盘侧倾（`v2_ashen.png`）**：将单一 `EulerAngles(pitch, yaw, 0)` 拆分为外层 `pitchNode`（X 俯仰）+ 内层 `turntable`（Y 水平旋转），地平线立刻完全水平（`shots/v2b_pad_sel.png`、`v2b_frost.png`、`v2b_ember.png`）。
+2. **视觉精修**：将空塔基上偏厚的方形亮块替换为精致旋转悬浮暗金水晶信标，不遮挡原生石塔基雕花。
+3. **90 FPS 性能攻坚（从 38 FPS → 88–89 FPS！）**：
+   - 消除每帧 `PointLightComponent` 重建并给全部特效池增加脏标记跳过空闲写入；
+   - 在导出脚本中增加顶点去重索引与不可见底部/细碎草屑剔除，5 大地貌由 75k–96k 面压缩至 **47k–58k 面**；
+   - 撤除高像素着色开销的大半径点光源，改用「冷月光 + 暖橙烽火补光」双 `DirectionalLight` 配合发光 3D 火焰网格。
 
-### 全链路真机实测验收（设备 `PB3310PGL7200055B`）
-- **编译与静态门禁**：
-  - `check_experimental_api_opt_in.py`：PASS（无未声明实验 API）
-  - `.\gradlew.bat assembleDebug`：BUILD SUCCESSFUL
-  - `pico-cli accessibility project-audit`：PASSED（0 error, 0 warning）
-- **运行时无障碍审计**：
-  - `pico-cli accessibility runtime-audit`：PASSED（`nodeCount=71`, `windowCount=2`, `truncated=false`, **0 error / 0 warning**）
-- **交互与 5 大地貌联动实测**：
-  - 通过 `interact act` 点击 **「AI 托管 / 你已接管」**：`performed=true`，遥测实时由 `manual=false` 切为 `manual=true`，画面右上角 HUD 实时切换为 `You command / Pinch here for AI`。
-  - 点击 **「霜落 (Frostfall)」**（`shots/verify_2_frostfall.png`）：触发完整战场崩塌重组动画进入雪原，**3D 体积外框内沿发光条与外部漂浮余烬同步自动变为霜蓝青色**，帧率达 **52–77 FPS**。
-  - 点击 **「熔痕 (Emberscar)」**（`shots/verify_3_emberscar.png`）：触发完整崩塌重组动画进入熔岩裂谷，岩浆瀑布与火山烽火清晰绚丽，**3D 外框同步切为炽焰熔岩橙**，分辨率自适应提升至 `1127×613`。
-  - PICO 启动器中实拍验证新生成的像素烽火图标清晰醒目（`shots/verify_1_battle.png`）。
-  - 全程 `logcat -b crash` **完全为空（0 崩溃、0 报错）**。
-- **交付产物**：输出验证版 APK 至 `C:\VibeCodingXR\CinderwatchXR-v1.0.0-PICO-Volume.apk` 并记录校验值。
+### 最终真机实测验收（设备 `PB3310PGL7200055B`）
+- **帧率与硬件耗时**：
+  - 实测日志连续稳定 **`87–89 FPS`**（Wave 3、5 座活跃防御塔、14–17 名同屏 3D 怪物激战）；
+  - `SPR-FrameLatencyMetrics`：Server GPU **`8.25–8.60ms`**（较优化前 `17.4ms` 下降 **52%**，远低于 90Hz 的 `11.11ms` 预算），Client CPU **`5.04–5.79ms`**（较优化前 `22.0ms` 下降 **75%**），帧号连续无掉帧。
+- **视觉与交互实拍证据**：
+  - 真 3D 灰烬关隘 + 3D 塔基选中圈 & 贴地射程圈 + 4 种防御塔同屏激战（88 FPS）：[v2d_clean.png](shots/v2d_clean.png) / [v2b_pad_sel.png](shots/v2b_pad_sel.png)
+  - 真 3D 霜落雪原（积雪松树 + 飘落 3D 雪花）：[v2b_frost.png](shots/v2b_frost.png)
+  - 真 3D 熔痕裂谷（发光熔岩河 + 熔岩瀑布 + 漂浮火星）：[v2b_ember.png](shots/v2b_ember.png)
+- **审计与稳定性**：
+  - `check_experimental_api_opt_in.py`：PASS
+  - `pico-cli accessibility project-audit`：PASSED（0 error / 0 warning）
+  - `pico-cli accessibility runtime-audit`：PASSED（`nodeCount=93`, `windowCount=3`, 0 error / 0 warning）
+  - `logcat -b crash`：空（0 崩溃）。
+- **交付产物**：`C:\VibeCodingXR\CinderwatchXR-v2.0.0-True3D-90FPS.apk`。

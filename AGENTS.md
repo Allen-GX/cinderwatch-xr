@@ -2,18 +2,20 @@
 
 - **项目路径**：`C:\claude-ai-project\CinderwatchXR`
 - **包名 / 启动 Activity**：`com.allenxr.cinderwatchxr` / `.platform.LaunchActivity`
-- **SDK 与容器**：PICO Spatial SDK BOM `6.2.8`，`Form.Volumetric`（`style=2`）
+- **架构**：纯原生 Kotlin + PICO Spatial SDK BOM `6.2.8`（`Form.Volumetric` 真 3D 浮空微缩沙盘，**无 WebView**，真机锁 90 FPS）
 - **必读文档**：
-  - [PROJECT.md](PROJECT.md)：架构决策、眼手交互方案与工程经验库
-  - [ITERATION_LOG.md](ITERATION_LOG.md)：完整迭代历史与真机验证证据
+  - [PROJECT.md](PROJECT.md)：v1.0→v2.0 架构复盘、90 FPS 优化数据与 SDK 踩坑经验库
+  - [ITERATION_LOG.md](ITERATION_LOG.md)：与用户及 AI 的完整迭代历史与真机验证证据
 - **关键目录**：
-  - `reference-cinderwatch/`：上游 `kevintngo/cinderwatch` 原始参考副本（只读基准）
-  - `web-src/`：适配 PICO XR 眼手交互后的 Cinderwatch JS/HTML 源码
-  - `tools/build_web.py`：将 `web-src/` + `reference-cinderwatch/vendor/three.module.min.js` 构建为 `app/src/main/assets/cinderwatch/index.html`
-  - `app/src/main/java/com/allenxr/cinderwatchxr/`：Volumetric 容器、3D 沙盘体积框体、眼手 WebView 桥接、底部 SpatialUI Augment 指挥坞
+  - `reference-cinderwatch/`：上游 `kevintngo/cinderwatch` 原始参考源码（只读基准）
+  - `tools/export_cinderwatch_3d.mjs`：无头 Node.js 管线，从上游 Three.js 生成器直接导出 5 地貌 + 12 塔 + 26 怪物/Boss 的真 3D GLB 与布局 JSON
+  - `tools/make_icons.py`：生成 3D 分层像素烽火启动图标
+  - `app/src/main/assets/cinderwatch3d/`：导出的真 3D GLB 资产与地貌/塔基 JSON
+  - `app/src/main/java/com/allenxr/cinderwatchxr/content/`：
+    - `BiomeData.kt` / `CinderwatchSim.kt` / `CinderwatchAudio.kt`（原生塔防仿真与程序化合成音效）
+    - `CinderwatchScene.kt`（真 3D ECS 沙盘、11 座可交互 3D 塔基、对象池、3D 特效）
+    - `HomeVolume.kt`（3D 眼手直点/旋转/缩放手势 + 顶部/底部外部 SpatialUI Augment）
 - **常用命令**：
-  - 重新构建内嵌 WebGL 引擎：`python tools/build_web.py`
-  - 编译调试 APK：`.\gradlew.bat assembleDebug`
-  - 安装到真机：`pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device PB3310PGL7200055B --replace`
-  - 启动应用：`pico-cli app launch com.allenxr.cinderwatchxr --device PB3310PGL7200055B --activity .platform.LaunchActivity`
-  - 真机空间截图：`pico-cli capture screenshot --device PB3310PGL7200055B --spatial --size 1920x1080 --out shots/check.png`
+  - 重新导出 3D GLB 资产：`node tools/export_cinderwatch_3d.mjs`
+  - 编译调试 APK：`$env:JAVA_HOME='C:\Users\Admin\.pico\primer-cli\jdk\jdk-21.0.13+9'; .\gradlew.bat assembleDebug`
+  - 安装与启动：`pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device PB3310PGL7200055B --replace && pico-cli app launch com.allenxr.cinderwatchxr --device PB3310PGL7200055B --activity .platform.LaunchActivity`
