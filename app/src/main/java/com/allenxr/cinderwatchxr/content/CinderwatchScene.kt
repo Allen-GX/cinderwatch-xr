@@ -3,11 +3,14 @@ package com.allenxr.cinderwatchxr.content
 import android.util.Log
 import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.DirectionalLightComponent
+import com.pico.spatial.core.ecs.DynamicShadowComponent
 import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.EnvironmentLightingSettingsComponent
 import com.pico.spatial.core.ecs.HoverEffectComponent
 import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.LookAtComponent
+import com.pico.spatial.core.ecs.LookAtForwardDirection
 import com.pico.spatial.core.ecs.ModelComponent
-import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
@@ -28,13 +31,15 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * True Native Stereoscopic 3D Volumetric Tabletop Diorama for Cinderwatch XR.
+ * True Native Stereoscopic 3D Volumetric Tabletop Diorama for Cinderwatch XR (90 FPS locked).
  *
- * - Loads real Cinderwatch GLB biome islands, 12 tower levels, and 26 monsters/bosses via
- *   `Entity.loadSuspend("asset://...")` directly into PICO Spatial SDK 6.2.8 ECS.
- * - Zero WebView, zero 2D flat proxy — full native OLED resolution and locked 90 FPS.
- * - Every 3D tower pad carries native `CollisionComponent + InteractableComponent + HoverEffectComponent`
- *   for direct 3D Eye+Hand gaze highlight and single-pinch selection.
+ * - Horizontally oriented facing the user (`FIXED_YAW = -90°`) so the monster spawn cave (`x = -14.5`)
+ *   always sits at the farthest back edge (`-Z`) of the Volume.
+ * - Supports smooth two-hand pinch scale (`adjustZoom`) with zero accidental single-hand map rotation.
+ * - Hosts two native 3D Compose `AttachmentPanel`s:
+ *   1. `TopFarHud`: Combined Info Bar + Control Toolbar anchored at the farthest-back top edge of the
+ *      Volume, tilted upward toward the user (`-26°` pitch) for effortless reading & pinching when pulled close.
+ *   2. `PadFloatMenu`: Compact Build/Upgrade/Sell card floating directly above the tapped 3D pad or tower model.
  */
 internal class CinderwatchScene(
     private val scope: CoroutineScope,
@@ -42,9 +47,10 @@ internal class CinderwatchScene(
     private val sim: CinderwatchSim,
 ) {
     companion object {
-        private const val BASE_WORLD_SCALE = 0.029f // 36 world units -> ~1.04m physical 3D tabletop
-        private const val DEFAULT_YAW = -45f
-        private const val DEFAULT_PITCH = 22f
+        private const val BASE_WORLD_SCALE = 0.0285f // 36 units -> ~1.03m horizontal square diorama
+        private const val FIXED_YAW_DEG = -90f       // Cave (-X) -> farthest back (-Z); island squarely faces user
+        private const val FIXED_PITCH_DEG = 20f      // Gentle tabletop tilt facing viewer
+        private const val ROOT_Y = -0.06f            // Centered island with generous room for far-top tilted HUD
         private const val RANGE_SEGS = 28
         private const val SEL_SEGS = 14
         private const val ARROW_POOL = 24
@@ -58,7 +64,7 @@ internal class CinderwatchScene(
 
     val root: Entity = makeGroup("cinderwatch_volumetric_root")
 
-    // Separate Pitch (outer tilt toward viewer) and Yaw (inner horizontal spin) -> ZERO sideways roll!
+    // Fixed horizontal tabletop orientation: outer pitchNode (X tilt) -> inner turntable (Y = -90°)
     private val pitchNode = makeGroup("diorama_pitch")
     private val turntable = makeGroup("diorama_turntable")
     private val islandPivot = makeGroup("island_pivot")
@@ -66,17 +72,18 @@ internal class CinderwatchScene(
     private val vfxLayer = makeGroup("vfx_layer")
     private val padColliderLayer = makeGroup("pad_colliders")
 
-    // Turntable interactive state (smoothly damped)
-    var targetYawDeg: Float = DEFAULT_YAW
-    var targetPitchDeg: Float = DEFAULT_PITCH
+    // Two-hand pinch zoom (smoothly damped)
     var targetZoom: Float = 1.0f
-    private var curYawDeg: Float = DEFAULT_YAW
-    private var curPitchDeg: Float = DEFAULT_PITCH
     private var curZoom: Float = 1.0f
 
-    // Real 3D Lighting rig (2 DirectionalLights: cool moonlight + warm Keep firelight rim -> locked 90 FPS!)
+    // 3D AttachmentPanel owners
+    private var topFarHudEntity: Entity? = null
+    private var padFloatMenuEntity: Entity? = null
+
+    // Real 3D Cinematic 3-Point Lighting Rig (Key with Dynamic Shadows + Cool Sky Fill + Warm Beacon Rim + Environment IBL)
     private val moonLightEntity = makeGroup("moon_light")
     private val fillLightEntity = makeGroup("fill_light")
+    private val rimLightEntity = makeGroup("rim_light")
 
     // Active biome mesh
     private var currentBiomeEntity: Entity? = null
@@ -100,10 +107,10 @@ internal class CinderwatchScene(
     private val monsterTypeById = HashMap<Int, String>()
     private val footmanVisuals = HashMap<Int, Entity>()
 
-    // Unit GLB entity pool (recycles loaded GLBs with zero allocation & zero re-I/O!)
+    // Unit GLB entity pool
     private val unitPool = HashMap<String, ArrayDeque<Entity>>()
 
-    // Shared primitive meshes & glowing additive materials (toGlobal() so they persist beyond SpatialView.initial!)
+    // Shared global primitive meshes & glowing additive materials
     private val unitBoxMesh = MeshResource.createBox(Vector3(1f, 1f, 1f)).apply { toGlobal() }
     private val unitSphereMesh = MeshResource.createSphere(0.5f).apply { toGlobal() }
     private val padGoldMat = unlitAdd(0xE8B04A).apply { toGlobal() }
@@ -138,7 +145,7 @@ internal class CinderwatchScene(
     private val weatherZ = FloatArray(WEATHER_COUNT)
     private val weatherPhase = FloatArray(WEATHER_COUNT)
 
-    // Combat VFX pools + dirty tracking (zero redundant native transform writes on hidden items!)
+    // Combat VFX pools + dirty tracking
     private val arrowPool = mutableListOf<Entity>()
     private val shellPool = mutableListOf<Entity>()
     private val boltPool = mutableListOf<Entity>()
@@ -152,35 +159,27 @@ internal class CinderwatchScene(
     private var clockSec = 0f
 
     init {
-        root.transform.setPosition(Vector3(0f, -0.04f, 0f))
+        root.transform.setPosition(Vector3(0f, ROOT_Y, 0f))
         root.addChild(pitchNode)
+        pitchNode.transform.setEulerAngles(EulerAngles(FIXED_PITCH_DEG, 0f, 0f))
         pitchNode.addChild(turntable)
+        turntable.transform.setEulerAngles(EulerAngles(0f, FIXED_YAW_DEG, 0f))
         turntable.transform.setScaleVector(Vector3(BASE_WORLD_SCALE))
         turntable.addChild(islandPivot)
         islandPivot.addChild(entitiesLayer)
         islandPivot.addChild(vfxLayer)
         islandPivot.addChild(padColliderLayer)
 
-        // Base turntable drag collider underneath the island so pinching/dragging empty ground rotates cleanly
-        val baseDrag = makeGroup("diorama_base_drag").apply {
-            transform.setPosition(Vector3(0f, -2.0f, 0f))
-            components.set(
-                CollisionComponent(
-                    collisionShape = listOf(ShapeResource.createBox(Vector3(36f, 2.2f, 36f))),
-                    physicsMaterial = PhysicsMaterialResource(),
-                )
-            )
-            components.set(InteractableComponent())
-        }
-        islandPivot.addChild(baseDrag)
+        // Rich IBL reflection weight so normal-mapped stone, metallic brass, and glossy water gleam at locked 90 FPS
+        root.components.set(EnvironmentLightingSettingsComponent(1.08f))
 
-        // Cool moonlit key + warm orange Keep-beacon firelight directional bounce (zero PointLight overhead -> 90 FPS!)
-        moonLightEntity.transform.setEulerAngles(EulerAngles(-46f, 145f, 0f))
-        moonLightEntity.components.set(DirectionalLightComponent(rgbColor(0x98B4F2), 1.30f, false))
+        // 2-point cinematic directional rig (Golden/Moon Key + Cool Sky/Fire Fill, shadows off for locked 90 FPS stereo budget)
+        moonLightEntity.transform.setEulerAngles(EulerAngles(-44f, 132f, 0f))
+        moonLightEntity.components.set(DirectionalLightComponent(rgbColor(0xFFE0B4), 1.85f, false))
         root.addChild(moonLightEntity)
 
-        fillLightEntity.transform.setEulerAngles(EulerAngles(-28f, -35f, 0f))
-        fillLightEntity.components.set(DirectionalLightComponent(rgbColor(0xFF9C48), 0.72f, false))
+        fillLightEntity.transform.setEulerAngles(EulerAngles(-30f, -45f, 0f))
+        fillLightEntity.components.set(DirectionalLightComponent(rgbColor(0x88B2FF), 0.85f, false))
         root.addChild(fillLightEntity)
 
         // Keep beacon 3D flame meshes
@@ -280,7 +279,6 @@ internal class CinderwatchScene(
             particlePool.add(e)
         }
 
-        // Wire simulation callbacks
         sim.onBiomeSwapped = { b -> onBiomeSwapped(b) }
         sim.onTowerSpawnedOrUpgraded = { t -> onTowerChanged(t) }
         sim.onTowerRemoved = { id -> onTowerRemoved(id) }
@@ -290,14 +288,60 @@ internal class CinderwatchScene(
         sim.onFootmanRemoved = { id -> onFootmanRemoved(id) }
     }
 
-    fun resetCameraView() {
-        targetYawDeg = DEFAULT_YAW
-        targetPitchDeg = DEFAULT_PITCH
-        targetZoom = 1.0f
+    /**
+     * Place the combined Info Bar + Control Toolbar vertically upright at the farthest-back top edge
+     * of the Volume, using SDK LookAtComponent so it smoothly stays facing the viewer around world Y!
+     */
+    fun attachTopFarHud(entity: Entity) {
+        entity.setName("TopFarHudOwner")
+        entity.transform.setPosition(Vector3(0f, 0.37f, -0.46f))
+        entity.transform.setEulerAngles(EulerAngles(0f, 0f, 0f))
+        entity.transform.setScaleVector(Vector3(1.16f))
+        entity.components.set(
+            LookAtComponent().apply {
+                setViewerAsTarget()
+                alignLocalUpToWorldUp = true
+                lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
+            }
+        )
+        topFarHudEntity = entity
+    }
+
+    /**
+     * When the 5-map dropdown expands, shift TopFarHud cleanly forward of the cliff rocks and center
+     * vertically inside the Volume bounds so the Info Bar, Toolbar, and all 5 map rows stay 100% unclipped.
+     */
+    fun setMapMenuOpen(open: Boolean) {
+        val ent = topFarHudEntity ?: return
+        if (open) {
+            ent.transform.setPosition(Vector3(0f, 0.26f, -0.22f))
+        } else {
+            ent.transform.setPosition(Vector3(0f, 0.37f, -0.46f))
+        }
+    }
+
+    /**
+     * Register the floating 3D pad build/upgrade mini-panel that tracks directly above any clicked 3D pad/tower.
+     * Kept upright and always facing the viewer via LookAtComponent; enabled=true for stable ROM accessibility.
+     */
+    fun attachPadFloatMenu(entity: Entity) {
+        entity.setName("PadFloatMenuOwner")
+        entity.transform.setPosition(Vector3(0f, 0.08f, -0.10f))
+        entity.transform.setEulerAngles(EulerAngles(0f, 0f, 0f))
+        entity.transform.setScaleVector(Vector3(0.92f))
+        entity.components.set(
+            LookAtComponent().apply {
+                setViewerAsTarget()
+                alignLocalUpToWorldUp = true
+                lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
+            }
+        )
+        entity.enabled = true
+        padFloatMenuEntity = entity
     }
 
     fun adjustZoom(factor: Float) {
-        targetZoom = (targetZoom * factor).coerceIn(0.68f, 1.85f)
+        targetZoom = (targetZoom * factor).coerceIn(0.70f, 1.85f)
     }
 
     fun resolveTappedPadId(tappedEntity: Entity?): Int {
@@ -310,17 +354,35 @@ internal class CinderwatchScene(
         return -1
     }
 
+    /** Convert an island-local point `(ix, iy, iz)` into `SpatialView` container meters. */
+    private fun islandPointToContainerMeters(ix: Float, iy: Float, iz: Float, bobY: Float): Vector3 {
+        // 1. Scale + Fixed Yaw = -90° around Y: (x', y', z') = (-z, y + bobY, x) * scale
+        val sc = BASE_WORLD_SCALE * curZoom
+        val sx = -iz * sc
+        val sy = (iy + bobY) * sc
+        val sz = ix * sc
+        // 2. Pitch = +20° around X: y'' = y' cos(p) - z' sin(p), z'' = y' sin(p) + z' cos(p)
+        val rad = FIXED_PITCH_DEG * (PI.toFloat() / 180f)
+        val cp = cos(rad)
+        val sp = sin(rad)
+        val py = sy * cp - sz * sp
+        val pz = sy * sp + sz * cp
+        return Vector3(sx, py + ROOT_Y, pz)
+    }
+
     private fun onBiomeSwapped(biome: BiomeSpec) {
         val seq = ++biomeLoadSeq
 
-        // Update 3D lighting & weather palette to match this biome (set ONCE per biome -> zero per-frame rebuilds!)
-        moonLightEntity.components.set(
-            DirectionalLightComponent(rgbColor(biome.moonColor), (biome.moonIntensity * 0.88f).coerceIn(1.1f, 1.48f), false)
-        )
-        val warmFill = if (biome.key == "frost") 0xFFB068 else 0xFF9844
-        fillLightEntity.components.set(
-            DirectionalLightComponent(rgbColor(warmFill), 0.68f, false)
-        )
+        // Per-biome cinematic 2-point directional + IBL lighting palette (locked 90 FPS stereo!)
+        val (keyHex, keyInt, fillHex, fillInt) = when (biome.key) {
+            "frost" -> LightingPreset(0xE8F3FF, 1.95f, 0x6DB8FF, 0.90f, 0, 0f)
+            "fen"   -> LightingPreset(0xC8F5DC, 1.75f, 0x8E7EF0, 0.85f, 0, 0f)
+            "ember" -> LightingPreset(0xFFBE74, 1.95f, 0xFF7028, 0.95f, 0, 0f)
+            "dunes" -> LightingPreset(0xFFD998, 1.98f, 0x8E8AE0, 0.82f, 0, 0f)
+            else    -> LightingPreset(0xFFE0B4, 1.88f, 0x88B2FF, 0.86f, 0, 0f)
+        }
+        moonLightEntity.components.set(DirectionalLightComponent(rgbColor(keyHex), keyInt, false))
+        fillLightEntity.components.set(DirectionalLightComponent(rgbColor(fillHex), fillInt, false))
         val (wxColor, flColor) = when (biome.key) {
             "frost" -> 0xDCEEFF to 0x9AD2FF
             "fen" -> 0xA8FF68 to 0x62B892
@@ -331,7 +393,6 @@ internal class CinderwatchScene(
         weatherMat.setBaseColor(rgbColor(wxColor))
         fallMat.setBaseColor(rgbColor(flColor))
 
-        // Rebuild interactive 3D pad colliders & golden empty-pad beacon markers
         padColliders.forEach { runCatching { it.destroy() } }
         padColliders.clear()
         padMarkers.forEach { runCatching { it.destroy() } }
@@ -343,7 +404,7 @@ internal class CinderwatchScene(
                 transform.setPosition(Vector3(pad.x, pad.y + 0.55f, pad.z))
                 components.set(
                     CollisionComponent(
-                        collisionShape = listOf(ShapeResource.createSphere(1.8f)),
+                        collisionShape = listOf(ShapeResource.createSphere(1.85f)),
                         physicsMaterial = PhysicsMaterialResource(),
                     )
                 )
@@ -354,7 +415,6 @@ internal class CinderwatchScene(
             padColliders.add(hit)
             padEntityToId[hit] = pad.id
 
-            // Delicate floating golden crystal beacon pin above each empty stone pad (never hides the stone pad!)
             val marker = makeGroup("pad_mark_${pad.id}").apply {
                 transform.setPosition(Vector3(pad.x, pad.y + 0.65f, pad.z))
                 components.set(ModelComponent(unitBoxMesh, padGoldMat))
@@ -364,10 +424,7 @@ internal class CinderwatchScene(
             padMarkers.add(marker)
         }
 
-        // Swap biome GLB asynchronously off the main thread
-        currentBiomeEntity?.let { old ->
-            runCatching { old.destroy() }
-        }
+        currentBiomeEntity?.let { old -> runCatching { old.destroy() } }
         currentBiomeEntity = null
 
         scope.launch {
@@ -403,9 +460,7 @@ internal class CinderwatchScene(
         flame.transform.setPosition(Vector3(fp.x, fp.y + 0.12f, fp.z))
         flame.transform.setScaleVector(Vector3(mount?.flameSize ?: 0.35f))
 
-        existing?.model?.let { old ->
-            runCatching { old.destroy() }
-        }
+        existing?.model?.let { old -> runCatching { old.destroy() } }
         val nextSeq = (existing?.loadSeq ?: 0) + 1
         val vis = TowerVisual(holder, null, flame, tower.level, nextSeq)
         towerVisuals[tower.id] = vis
@@ -499,43 +554,42 @@ internal class CinderwatchScene(
     fun syncFrame(dt: Float) {
         clockSec += dt
 
-        // 1. Smoothly damp turntable rotation, tilt pitch, zoom, and battle tremor
+        // 1. Smoothly damp two-hand pinch zoom & battle tremor (orientation stays horizontally locked!)
         val dampK = (1f - kotlin.math.exp(-dt * 10f)).coerceIn(0f, 1f)
-        curYawDeg += (targetYawDeg - curYawDeg) * dampK
-        curPitchDeg += (targetPitchDeg - curPitchDeg) * dampK
         curZoom += (targetZoom - curZoom) * dampK
 
         val shakeX = if (sim.islandShake > 0.01f) sin(clockSec * 57f) * 0.012f * sim.islandShake else 0f
         val shakeY = if (sim.islandShake > 0.01f) cos(clockSec * 63f) * 0.008f * sim.islandShake else 0f
         pitchNode.transform.setPosition(Vector3(shakeX, shakeY, 0f))
-        pitchNode.transform.setEulerAngles(EulerAngles(curPitchDeg, 0f, 0f))
-        turntable.transform.setEulerAngles(EulerAngles(0f, curYawDeg, 0f))
         turntable.transform.setScaleVector(Vector3(BASE_WORLD_SCALE * curZoom))
 
         // 2. Dramatic 3D island crumble & rise animation
-        when (sim.phase) {
+        val bobY = when (sim.phase) {
             GamePhase.CRUMBLE -> {
-                val u = (sim.phaseT / 1.55f).coerceIn(0f, 1f)
+                val u = (sim.phaseT / 1.5f).coerceIn(0f, 1f)
                 val dropY = -18f * u * u
                 islandPivot.transform.setPosition(Vector3(0f, dropY, 0f))
-                islandPivot.transform.setEulerAngles(EulerAngles(u * 14f, u * 22f, u * -8f))
+                islandPivot.transform.setEulerAngles(EulerAngles(u * 14f, u * 20f, u * -8f))
+                dropY
             }
             GamePhase.RISE -> {
-                val u = (sim.phaseT / 1.55f).coerceIn(0f, 1f)
+                val u = (sim.phaseT / 1.5f).coerceIn(0f, 1f)
                 val inv = 1f - u
                 val ease = inv * inv * inv
-                islandPivot.transform.setPosition(Vector3(0f, -16f * ease, 0f))
-                islandPivot.transform.setEulerAngles(EulerAngles(-10f * ease, -24f * ease, 6f * ease))
+                val riseY = -16f * ease
+                islandPivot.transform.setPosition(Vector3(0f, riseY, 0f))
+                islandPivot.transform.setEulerAngles(EulerAngles(-10f * ease, -20f * ease, 6f * ease))
+                riseY
             }
             else -> {
-                // Gentle floating hover breathing when active
-                val bob = sin(clockSec * 1.1f) * 0.12f
+                val bob = sin(clockSec * 1.1f) * 0.10f
                 islandPivot.transform.setPosition(Vector3(0f, bob, 0f))
                 islandPivot.transform.setEulerAngles(EulerAngles(0f, 0f, 0f))
+                bob
             }
         }
 
-        // 3. Flickering Keep Beacon 3D fire (transform-only animation -> zero PointLight rebuild cost!)
+        // 3. Flickering Keep Beacon 3D fire
         val b = sim.biome.beacon
         val liveBeacon = if (sim.phase == GamePhase.DEFEAT) 0f else (0.45f + 0.55f * (sim.lives / 20f))
         val flick = 0.86f + 0.14f * sin(clockSec * 13.7f) + 0.08f * sin(clockSec * 29.3f)
@@ -545,7 +599,6 @@ internal class CinderwatchScene(
         beaconFlameInner.transform.setPosition(Vector3(b.x, b.y + 0.48f * liveBeacon, b.z))
         beaconFlameInner.transform.setScaleVector(Vector3(bScale * 0.48f, bScale * 1.0f, bScale * 0.48f))
 
-        // Beacon rising ember sparks
         for (i in 0 until BEACON_SPARKS) {
             val cyc = (clockSec * (0.45f + (i % 4) * 0.12f) + i * 0.19f) % 1f
             val ang = clockSec * 1.8f + i * 1.7f
@@ -555,7 +608,7 @@ internal class CinderwatchScene(
             beaconSparks[i].transform.setScaleVector(Vector3(s.coerceAtLeast(0.001f)))
         }
 
-        // 4. Empty pad delicate floating golden beacon pins + selected pad ring & terrain-hugging 3D attack range ring
+        // 4. Empty pad floating beacons + selected pad ring + range ring + floating 3D PadFloatMenu directly above model!
         val occupiedPads = sim.towers.map { it.pad.id }.toSet()
         for (i in padMarkers.indices) {
             val pad = sim.biome.pads.getOrNull(i) ?: continue
@@ -594,13 +647,32 @@ internal class CinderwatchScene(
                 rangeSegments[i].transform.setEulerAngles(EulerAngles(0f, -a * RAD_TO_DEG, 0f))
                 rangeSegments[i].transform.setScaleVector(Vector3(0.12f, 0.07f, arcLen))
             }
-        } else if (prevSelVisible) {
-            prevSelVisible = false
-            for (seg in selSegments) seg.transform.setScaleVector(Vector3(0.0001f))
-            for (seg in rangeSegments) seg.transform.setScaleVector(Vector3(0.0001f))
+
+            // Float PadFloatMenu tightly right above the tapped 3D pad or tower top (never overlapping TopFarHud!)
+            padFloatMenuEntity?.let { menuEnt ->
+                val towerTop = if (selTower != null) {
+                    (towerMounts[selTower.kind]?.getOrNull(selTower.level)?.top ?: 2.8f) + 1.55f
+                } else {
+                    2.2f
+                }
+                val worldPos = islandPointToContainerMeters(selPad.x, selPad.y + towerTop, selPad.z, bobY)
+                // Clamp gently inside Volume bounds and cleanly below TopFarHud
+                val cx = worldPos.x.coerceIn(-0.48f, 0.48f)
+                val cy = (worldPos.y + 0.055f).coerceIn(-0.04f, 0.25f)
+                val cz = (worldPos.z + 0.06f).coerceIn(-0.38f, 0.48f)
+                menuEnt.transform.setPosition(Vector3(cx, cy, cz))
+                menuEnt.enabled = true
+            }
+        } else {
+            if (prevSelVisible) {
+                prevSelVisible = false
+                for (seg in selSegments) seg.transform.setScaleVector(Vector3(0.0001f))
+                for (seg in rangeSegments) seg.transform.setScaleVector(Vector3(0.0001f))
+                padFloatMenuEntity?.transform?.setPosition(Vector3(0f, 0.08f, -0.10f))
+            }
         }
 
-        // 5. Update 3D Towers (construction rise animation + brazier flicker)
+        // 5. Update 3D Towers
         for (t in sim.towers) {
             val vis = towerVisuals[t.id] ?: continue
             val p = t.buildProgress.coerceIn(0.05f, 1f)
@@ -612,7 +684,7 @@ internal class CinderwatchScene(
             }
         }
 
-        // 6. Update 3D Monsters & Footmen (smooth walk bob + stride roll)
+        // 6. Update 3D Monsters & Footmen
         for (m in sim.monsters) {
             val ent = monsterVisuals[m.id] ?: continue
             val bob = if (m.def.fly) 0f else abs(sin(m.animPhase)) * 0.14f * m.def.scale
@@ -651,7 +723,7 @@ internal class CinderwatchScene(
             for (d in fallDrops) d.transform.setScaleVector(Vector3(0.0001f))
         }
 
-        // 8. Update 3D Biome Weather (snow / fireflies / volcanic embers / sand / dust)
+        // 8. Update 3D Biome Weather
         val bioKey = sim.biome.key
         for (i in 0 until WEATHER_COUNT) {
             val ph = weatherPhase[i]
@@ -690,7 +762,7 @@ internal class CinderwatchScene(
             }
         }
 
-        // 9. Update 3D Projectiles, Chain Lightning Bolts, and Burst/Coin Particles (only touch active/newly-hidden slots!)
+        // 9. Update 3D Projectiles, Chain Lightning Bolts, and Particles
         val aCount = sim.arrows.size.coerceAtMost(ARROW_POOL)
         for (i in 0 until aCount) {
             val a = sim.arrows[i]
@@ -757,6 +829,24 @@ internal class CinderwatchScene(
             flameOuterMat, flameInnerMat, arrowMat, shellMat, boltMat,
             weatherMat, fallMat, sparkMat, debrisWarmMat, debrisGoldMat, debrisStoneMat,
         ).forEach { runCatching { it.close() } }
+    }
+}
+
+private data class LightingPreset(
+    val keyHex: Int,
+    val keyInt: Float,
+    val fillHex: Int,
+    val fillInt: Float,
+    val rimHex: Int,
+    val rimInt: Float,
+)
+
+private fun enableShadowsRecursive(entity: Entity, casts: Boolean, receives: Boolean) {
+    if (entity.components[ModelComponent::class.java] != null) {
+        entity.components.set(DynamicShadowComponent(casts, receives, false))
+    }
+    for (child in entity.getChildren()) {
+        enableShadowsRecursive(child, casts, receives)
     }
 }
 

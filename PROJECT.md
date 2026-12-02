@@ -41,6 +41,20 @@
 | v2.0 初版 | `38 FPS`；Server GPU `14.4ms`，Client CPU `21.6ms` | 每帧重复 `components.set(PointLightComponent)` 触发原生光源图重建；每帧遍历写 240+ 隐藏特效实体 Transform；81k 非索引三角形 + 双全图范围点光源 |
 | v2.0 中版 | `45 FPS`；Server GPU `16.8ms`，Client CPU `21.5ms` | 去掉每帧重建光源并做脏标记，拆分 `pitchNode → turntable` 解决 3D 侧倾，但 2 个大半径 `PointLightComponent` 仍让像素着色超 11.11ms 锁在半频 45 FPS |
 | **v2.0 最终版** | **稳跑 `87–89 FPS`（锁 90 帧！）**；Server GPU **`8.25–8.60ms`（-52%）**，Client CPU **`5.04–5.79ms`（-75%）**，0 掉帧 | ① 导出脚本增加顶点去重索引 + 剔除不可见底部与 `< 0.032` 细碎草屑/小石片三角面（地貌面数 `81k → 49k`，体积降 36%）；② 撤掉高开销全屏点光源，改用「冷月光 + 暖橙烽火补光」双 `DirectionalLight` + 发光 3D 火焰网格；③ 精简天气/瀑布粒子池并跳过无关旋转写入 |
+| **v3.0 质感画质大升级 + 空间 UI 重构** | **稳跑 `87 FPS`（90Hz 满帧！）**；开启 128×128 法线贴图 PBR + IBL + `LookAtComponent` 实时朝向用户，0 崩溃，A11Y 静/动态审计 0 错误 | ① 彻底升级 `export_cinderwatch_3d.mjs` 为真 PBR 纹理 + 切线空间法线贴图（`normalTexture` + `TANGENT VEC4`）+ 逐顶点 `COLOR_0` 柔和渐变与烘焙环境光遮蔽（AO）+ 42° 折痕角法线平滑 + 128×128 双线性平滑过滤，一举消除像素感与生硬 lowpoly 块面；② 实测立体渲染下 `castsShadowEnabled = true` 阴影贴图会增加 ~3.5ms GPU 压至 55 FPS，改为 `EnvironmentLightingSettingsComponent(1.08f)` IBL 环境反射 + 按地貌定制的暖冷双方向光 + 烘焙高度/缝隙 AO，画质跃升的同时稳锁 **87 FPS**；③ 接入 SDK 原生 `LookAtComponent`（`setViewerAsTarget()` + `alignLocalUpToWorldUp = true`）让主控栏与塔基悬浮卡保持垂直并始终自动朝向用户 |
+
+---
+
+## 2.5 v3.0 交互、5 图递进解锁与空间 UI 架构（应用名：`3D趣味塔防`）
+
+- **视角与手势**：锁定沙盘水平正朝玩家（`FIXED_YAW = -90°`），确保出怪洞口固定在最远端（`-Z`），移除单手拖拽旋转，保留双手捏合缩放（`0.70x`–`1.85x`）与眼手直点 3D 塔基。
+- **空间 UI 与始终朝向用户**：
+  - 将信息栏与精简控制栏（移除旋转/缩放/复位/音效及内联选图按钮）上下组合留出 12dp 空档，整体置于 Volume 最远端上方，保持垂直并通过 `LookAtComponent` 始终朝向玩家，前方战斗视野完全无遮挡。
+  - 点击任意 3D 塔基或防御塔后，建造（2×2 四塔网格）或升级/出售小卡片通过 `PadFloatMenu` 3D 锚点直接悬浮在对应 3D 模型正上方，并随 `LookAtComponent` 垂直朝向玩家。
+- **5 张地图递进解锁与无限流（`SharedPreferences` 持久化）**：
+  - 工具栏右侧「地图：`<当前> ▾`」展开 5 图菜单，右侧显示每张地图最佳 Wave 纪录。
+  - 第 2–5 张地图需前一张地图达到 **Wave 10** 解锁；前 4 张地图达到 **Wave 20 后失败**或**打通 Wave 50** 自动切换至下一张地图；第 5 张地图「暮沙荒原」为**无限流模式**，波数无上限且怪物血量/移速/Boss 强度持续递增。
+- **品牌与图标**：应用更名为 **3D趣味塔防**（`versionName = "V1.0.0"`），生成全新 3D 立体古堡烽火塔微缩沙盘风格图标，并自动拆分前景/背景两层写入 `ic_spatial_launcher.png`、`ic_launcher_foreground.png`、`icon_3d_layer_0.png`、`icon_3d_layer_1.png`。
 
 ---
 

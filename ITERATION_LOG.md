@@ -61,3 +61,21 @@
   - `pico-cli accessibility runtime-audit`：PASSED（`nodeCount=93`, `windowCount=3`, 0 error / 0 warning）
   - `logcat -b crash`：空（0 崩溃）。
 - **交付产物**：`C:\VibeCodingXR\CinderwatchXR-v2.0.0-True3D-90FPS.apk`。
+
+---
+
+### Iteration 6 & 7（2026-12-01 ~ 2026-12-02）：v3.0 空间 UI 重构、5 图递进解锁、画质 PBR 跃升与 `3D趣味塔防` 品牌升级
+- **用户两轮核心反馈**：
+  1. 保留双手缩放、移除单手拖拽旋转，沙盘始终水平朝向自己且出怪口在最远端；精简工具栏（移除旋转/缩放/复位/音效与内联选图），改为可展开的 5 地图菜单（前图达 Wave 10 解锁下关、右侧展示最佳 Wave、前 4 图达 Wave 20 后失败或打通 Wave 50 自动切下一关、第 5 图无限流）；信息栏+控制栏组合置于最远端上方；点击塔基的建造/升级小面板直接悬浮于对应 3D 模型正上方。
+  2. 正式定名为 **3D趣味塔防**，重做高质感 3D 图标；消除像素感与生硬 lowpoly 感，在保持 90 帧的前提下大幅提升画面质感与光影；面板恢复垂直并调研接入「始终朝向用户」。
+- **关键工程实现与踩坑实录**：
+  1. **SDK 6.2.8 原生 `LookAtComponent` 调研与落地**：反查 `core-6.2.8.aar` 确认稳定 API `LookAtComponent`（无 `@Experimental*` 标记），通过 `setViewerAsTarget()` + `alignLocalUpToWorldUp = true` + `LookAtForwardDirection.POSITIVE_Z` 实现两块 3D `AttachmentPanel` 保持垂直且自动平滑转向面向玩家视角。
+  2. **真 PBR 纹理 + 切线空间法线贴图 + 42° 折痕角法线平滑**：重写 `tools/export_cinderwatch_3d.mjs`，将 11 层程序化细节与水纹升级为 128×128 双线性平滑 Albedo + Sobel 切线空间 Normal Map（附 `TANGENT VEC4`），保留逐顶点 `COLOR_0` 与地貌覆盖渐变及高度/缝隙 AO，采用 `LINEAR_MIPMAP_LINEAR` + `REPEAT` 采样彻底消除像素块感，石砖、鹅卵石、木纹、峭壁岩层与水面质感实现跨越式提升。
+  3. **90 FPS 立体渲染光影权衡实测**：真机实测 `castsShadowEnabled = true` 的立体阴影贴图会将 GPU 耗时从 `8.5ms` 推高到 `11.5–12.8ms`（跌至 55 FPS）；切换为 `EnvironmentLightingSettingsComponent(1.08f)` IBL 环境光反射 + 5 地貌定制冷暖双 `DirectionalLightComponent` + 烘焙高度/缝隙 AO 后，在保持全部 128×128 法线贴图 PBR 画质的前提下，真机实测稳跑 **87 FPS**（`wave=2, 5 towers, 12 monsters`）。
+  4. **Spatial Accessibility 静态/动态双审计踩坑与修复**：
+     - 拆分 `CinderwatchSpatialView.kt` 与 `CinderwatchHud.kt`，避免 `HomeVolume.kt` 中 `try/catch/while` 触发 `accessibility inventory` 的 `SOURCE_PARSE_FAILED`；
+     - `PadFloatMenu` 未选中时保持 `enabled = true`（渲染 1dp 空白占位）解决 `RUNTIME_COMPONENT_NOT_FOUND`，`project-audit` 与 `runtime-audit` 均以 **0 error / 0 warning** 通过；
+     - 调整 `TopFarHud` 展开态位置（`y=0.26m, z=-0.22m`）与 `PadFloatMenu` 悬浮高度，彻底解决展开 5 图菜单顶边裁剪与后排塔浮卡贴近主控栏问题。
+- **真机实测验证（`PB3310PGL7200055B`）**：
+  - 实测稳态帧率 **87 FPS**，0 崩溃（`logcat -b crash` 为空），`check_experimental_api_opt_in.py` 通过（0 处实验 API），3D 图标在 PICO OS Dock 与 `3D趣味塔防` 名称显示清晰完美。
+  - **交付产物**：`C:\VibeCodingXR\3D趣味塔防-V1.0.0-True3D-PBR-90FPS.apk`。

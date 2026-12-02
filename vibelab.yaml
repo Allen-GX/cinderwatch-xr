@@ -1,0 +1,40 @@
+app:
+  id: "7714029285169823763"
+  name: "3D趣味塔防"
+  slogan: "悬浮眼前的真 3D 微缩沙盘塔防，眼手直点排兵布阵激战五大秘境"
+  description: |
+    《3D趣味塔防》是一款面向 PICO OS 6 的原生真 3D 立体微缩沙盘塔防游戏。无需 2D 平面窗口，整座浮空魔幻沙盘以真实立体尺度悬浮于眼前，采用 128×128 法线贴图 PBR 质感与平滑光影，真机稳锁高帧率流畅运行。
+
+    - 真 3D 立体微缩战场：沙盘始终水平朝向玩家、出怪洞口位于最远端，支持双手捏合自由缩放（0.70x–1.85x），凑近可清晰欣赏石砖城垛、鹅卵石古道与反光溪流。
+    - 眼手直点 3D 塔基与正上方悬浮卡：凝视即高亮 3D 塔基，捏合后在对应 3D 模型正上方直接弹出建造/升级/出售卡片，并显示贴合地形起伏的金色射程圈。
+    - 四大防御塔与 26 种 3D 单位/Boss：弓箭塔、轰炮塔、雷电尖塔、哨卫营均支持 3 级进化；白骨巨人、霜巨人、蛛后、熔岩巨像与埋骨之王等 Boss 逐波来袭。
+    - 五大地貌递进解锁与无限流：内置灰烬关隘、霜落雪原、幽光泥沼、熔痕裂谷与暮沙荒原（无限流）；前一张地图达到 Wave 10 解锁下一关，自动记录每张地图最佳成绩。
+    - 始终朝向用户的空间控制栏：主控栏置于沙盘最远端上方、通过原生 LookAtComponent 保持垂直面向玩家，支持 AI 托管/手动接管、1x/2x/3x 倍速、提前召唤下波与随时展开 5 图进度菜单。
+  tags:
+    - "策略解谜"
+  category: "game"
+  icon: "assets/icon.jpg"
+  landscape: "assets/landscape.jpg"
+  detail_images:
+    - "assets/detail-1.jpg"
+    - "assets/detail-2.jpg"
+    - "assets/detail-3.jpg"
+    - "assets/detail-4.jpg"
+    - "assets/detail-5.jpg"
+  videos: []
+version:
+  name: "V1.0.0"
+  notes: |
+    - 首发上线纯原生 PICO Spatial 3D 立体微缩沙盘塔防，支持眼手直点 3D 塔基与双手捏合缩放。
+    - 全量升级 5 大地貌、12 座防御塔与 26 种 3D 单位的 128×128 法线贴图 PBR 材质、平滑法线与 IBL 光影，真机稳跑 87 FPS。
+    - 搭载 5 图递进解锁机制（前关 Wave 10 解锁下关、Wave 20 后失败或通 Wave 50 自动切图、第 5 图暮沙荒原无限流）及每图最佳波数持久化记录。
+    - 主控栏置于最远端上方、塔基建造/升级小卡悬浮于对应 3D 模型正上方，且均通过 LookAtComponent 保持垂直始终朝向玩家。
+build:
+  repo_url: "https://github.com/Allen-GX/cinderwatch-xr"
+  repo_visibility: "private"
+  tech_stack: "android_spatial"
+  ai_tool: "Antigravity"
+  ai_model: "Gemini"
+  features:
+    - "none"
+  teammates: []

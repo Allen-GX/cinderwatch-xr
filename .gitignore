@@ -8,6 +8,8 @@ app/build/
 local.properties
 .agents/
 .pico/
+/.pico-env.json
+/assets/
 
 # Log/OS Files
 *.log
@@ -40,3 +42,4 @@ google-services.json
 reference-cinderwatch/media/gameplay-20s.mp4
 shots/
 *.hprof
+.vibelab/

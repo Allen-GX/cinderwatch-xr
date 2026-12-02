@@ -8,6 +8,8 @@ import kotlin.math.hypot
 
 internal const val LOG_TAG = "CinderwatchXR"
 
+internal typealias TowerMountMap = Map<TowerKind, List<TowerMountInfo>>
+
 internal data class Vec3Data(val x: Float, val y: Float, val z: Float)
 
 internal data class PadSpec(

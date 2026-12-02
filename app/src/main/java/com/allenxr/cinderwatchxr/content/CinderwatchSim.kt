@@ -1,5 +1,7 @@
 package com.allenxr.cinderwatchxr.content
 
+import android.content.Context
+import android.content.SharedPreferences
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -109,15 +111,15 @@ internal data class HudSnapshot(
     val biomeName: String = "Ashen Pass",
     val biomeZh: String = "灰烬关隘",
     val wave: Int = 1,
+    val isEndlessMap: Boolean = false,
     val lives: Int = 20,
-    val gold: Int = 300,
+    val gold: Int = 310,
     val slain: Int = 0,
     val enemiesLeft: Int = 0,
     val phase: GamePhase = GamePhase.PLAY,
     val manual: Boolean = false,
     val paused: Boolean = false,
     val speed: Int = 1,
-    val muted: Boolean = false,
     val callable: Boolean = false,
     val callBonus: Int = 0,
     val selectedPadId: Int = -1,
@@ -128,16 +130,33 @@ internal data class HudSnapshot(
     val sellArmed: Boolean = false,
     val banner: String? = null,
     val towersBuilt: Int = 0,
+    val bestWaves: List<Int> = List(5) { 0 },
+    val unlockedMaps: List<Boolean> = listOf(true, false, false, false, false),
 )
 
 /**
- * Pure Kotlin real-time Tower Defense engine ported from Cinderwatch's 60-towers/61-monsters/62-game.
- * Runs natively at 90Hz with zero WebView overhead.
+ * Pure Kotlin real-time Tower Defense engine with 5-map unlock progression & endless mode.
+ *
+ * Progression rules:
+ * - Map 0 (灰烬关隘) starts unlocked; Map i (1..4) unlocks once Map i-1 reaches Wave 10.
+ * - Persists each map's best wave in SharedPreferences.
+ * - On Maps 0..3: clearing Wave 50 OR failing after reaching Wave 20 automatically advances to next map.
+ * - Map 4 (暮沙荒原): Endless mode (无限流) with unbounded wave number and escalating difficulty.
  */
 internal class CinderwatchSim(
+    context: Context,
     private val biomes: List<BiomeSpec>,
     private val audio: CinderwatchAudio,
 ) {
+    companion object {
+        private const val PREFS_NAME = "cinderwatch_xr_progress"
+        private const val UNLOCK_WAVE_REQ = 10
+        private const val FAIL_ADVANCE_WAVE = 20
+        private const val CLEAR_WAVE_TARGET = 50
+    }
+
+    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val bestWaves = IntArray(biomes.size) { i -> prefs.getInt("best_wave_$i", 0) }
     private val rng = Random(20261201)
     private var nextEntityId = 1
 
@@ -151,13 +170,11 @@ internal class CinderwatchSim(
         private set
     var phaseT: Float = 0f
         private set
-    var level: Int = 0
-        private set
     var waveInBiome: Int = 0
         private set
     var lives: Int = 20
         private set
-    var gold: Int = 320
+    var gold: Int = 310
         private set
     var slain: Int = 0
         private set
@@ -178,12 +195,6 @@ internal class CinderwatchSim(
         private set
     private var bannerT: Float = 0f
 
-    var battleFlashIntensity: Float = 0f
-        private set
-    var battleFlashColor: Int = 0xFF8C32
-        private set
-    var battleFlashPos: Vec3Data = Vec3Data(0f, 3f, 0f)
-        private set
     var islandShake: Float = 0f
         private set
 
@@ -209,13 +220,33 @@ internal class CinderwatchSim(
     private var waveT: Float = 0f
     private var spawning: Boolean = false
     private var bossWave: Boolean = false
-    private var nextWaveIn: Float = 2.0f
+    private var nextWaveIn: Float = 1.6f
     private var aiThinkT: Float = 0.25f
 
-    val totalWave: Int get() = level * 5 + waveInBiome.coerceAtLeast(1)
+    val isEndlessMap: Boolean get() = biomeIndex == biomes.lastIndex
+    val currentWaveDisplay: Int get() = waveInBiome.coerceAtLeast(1)
+
+    fun isMapUnlocked(index: Int): Boolean {
+        if (index <= 0) return true
+        if (index >= biomes.size) return false
+        return bestWaves[index - 1] >= UNLOCK_WAVE_REQ
+    }
+
+    private fun recordWaveReached(waveNum: Int) {
+        if (waveNum <= bestWaves[biomeIndex]) return
+        val prevBest = bestWaves[biomeIndex]
+        bestWaves[biomeIndex] = waveNum
+        prefs.edit().putInt("best_wave_$biomeIndex", waveNum).apply()
+        if (!isEndlessMap && prevBest < UNLOCK_WAVE_REQ && waveNum >= UNLOCK_WAVE_REQ) {
+            val nextMap = biomes[biomeIndex + 1]
+            showBanner("已解锁新地图：${nextMap.zhName}！", 3.4f)
+            audio.play(SfxKind.HORN, 0.85f)
+        }
+    }
 
     fun startInitialBiome(startIndex: Int = 0) {
-        biomeIndex = startIndex.coerceIn(0, biomes.lastIndex)
+        val idx = startIndex.coerceIn(0, biomes.lastIndex)
+        biomeIndex = if (isMapUnlocked(idx)) idx else 0
         biome = biomes[biomeIndex]
         onBiomeSwapped?.invoke(biome)
         beginBattle(first = true)
@@ -224,7 +255,7 @@ internal class CinderwatchSim(
     private fun beginBattle(first: Boolean) {
         clearCombatEntities()
         lives = 20
-        gold = 310 + level * 70
+        gold = 310 + biomeIndex * 40
         waveInBiome = 0
         spawning = false
         bossWave = false
@@ -235,13 +266,13 @@ internal class CinderwatchSim(
         selectedPadId = -1
         sellArmed = false
 
-        // Spawn an immediate vanguard squad so the 3D battlefield is alive from second 0!
-        val vanguard = 4 + level.coerceAtMost(3)
+        val vanguard = 4 + biomeIndex.coerceAtMost(3)
         for (i in 0 until vanguard) {
-            val type = if (i == vanguard - 1 && level > 0) "knight" else "skel"
-            spawnMonster(type, hpMul = 1f + 0.18f * level, startS = 1.6f + i * 1.15f)
+            val type = if (i == vanguard - 1 && biomeIndex > 0) "knight" else "skel"
+            spawnMonster(type, hpMul = 1f + 0.18f * biomeIndex, startS = 1.6f + i * 1.15f)
         }
-        showBanner("${biome.zhName} · ${biome.name}", 3.0f)
+        val tag = if (isEndlessMap) " · 无限流" else ""
+        showBanner("${biome.zhName}$tag", 2.8f)
     }
 
     private fun clearCombatEntities() {
@@ -281,10 +312,6 @@ internal class CinderwatchSim(
         sellArmed = false
     }
 
-    fun setPreviewTower(kind: TowerKind) {
-        previewKind = kind
-    }
-
     fun buildOnSelected(kind: TowerKind): Boolean {
         val pad = biome.pads.getOrNull(selectedPadId) ?: return false
         manual = true
@@ -310,7 +337,6 @@ internal class CinderwatchSim(
         tower.alive = false
         towers.remove(tower)
         onTowerRemoved?.invoke(tower.id)
-        // Remove tower's footmen
         val it = footmen.iterator()
         while (it.hasNext()) {
             val f = it.next()
@@ -348,7 +374,7 @@ internal class CinderwatchSim(
     }
 
     fun callWaveEarly(): Boolean {
-        if (phase != GamePhase.PLAY || spawning || bossWave || nextWaveIn <= 0.4f) {
+        if (phase != GamePhase.PLAY || spawning || nextWaveIn <= 0.4f) {
             audio.play(SfxKind.DENY, 0.5f)
             return false
         }
@@ -360,14 +386,22 @@ internal class CinderwatchSim(
         return true
     }
 
-    fun requestBiomeSwitch(targetIndex: Int) {
-        val idx = ((targetIndex % biomes.size) + biomes.size) % biomes.size
-        if (phase == GamePhase.CRUMBLE || phase == GamePhase.RISE) return
+    fun requestBiomeSwitch(targetIndex: Int): Boolean {
+        val idx = targetIndex.coerceIn(0, biomes.lastIndex)
+        if (!isMapUnlocked(idx)) {
+            val prevName = biomes[idx - 1].zhName
+            showBanner("需先在「$prevName」达到 Wave $UNLOCK_WAVE_REQ 解锁", 2.6f)
+            audio.play(SfxKind.DENY, 0.7f)
+            return false
+        }
+        if (idx == biomeIndex && phase == GamePhase.PLAY) return true
+        if (phase == GamePhase.CRUMBLE || phase == GamePhase.RISE) return false
         paused = false
         pendingBiomeIndex = idx
         selectedPadId = -1
         sellArmed = false
         enterPhase(GamePhase.CRUMBLE)
+        return true
     }
 
     private fun enterPhase(next: GamePhase) {
@@ -375,20 +409,31 @@ internal class CinderwatchSim(
         phaseT = 0f
         when (next) {
             GamePhase.CLEAR -> {
-                showBanner("关卡守住了！", 2.4f)
-                pendingBiomeIndex = (biomeIndex + 1) % biomes.size
+                if (!isEndlessMap) {
+                    val nextMap = biomes[biomeIndex + 1]
+                    pendingBiomeIndex = biomeIndex + 1
+                    showBanner("第 $CLEAR_WAVE_TARGET 波通关！前往 ${nextMap.zhName}", 2.8f)
+                } else {
+                    pendingBiomeIndex = biomeIndex
+                }
             }
             GamePhase.DEFEAT -> {
-                showBanner("烽火熄灭 · 重燃战局", 3.0f)
                 audio.play(SfxKind.CRUMBLE, 0.9f)
-                pendingBiomeIndex = (biomeIndex + 1) % biomes.size
+                if (!isEndlessMap && waveInBiome >= FAIL_ADVANCE_WAVE) {
+                    pendingBiomeIndex = biomeIndex + 1
+                    val nextMap = biomes[pendingBiomeIndex]
+                    showBanner("已达 Wave $waveInBiome · 自动前往 ${nextMap.zhName}", 3.0f)
+                } else {
+                    pendingBiomeIndex = biomeIndex
+                    showBanner("烽火熄灭 · 重新挑战 ${biome.zhName}", 2.8f)
+                }
             }
             GamePhase.CRUMBLE -> {
                 selectedPadId = -1
                 sellArmed = false
                 audio.play(SfxKind.CRUMBLE, 0.9f)
                 islandShake = 1.0f
-                spawnBurst(0f, 1.5f, 0f, 24, 0x9A8E7C, 5.5f)
+                spawnBurst(0f, 1.5f, 0f, 22, 0x9A8E7C, 5.5f)
             }
             GamePhase.RISE -> {
                 clearCombatEntities()
@@ -396,7 +441,8 @@ internal class CinderwatchSim(
                 biome = biomes[biomeIndex]
                 onBiomeSwapped?.invoke(biome)
                 audio.play(SfxKind.BUILD, 0.95f)
-                showBanner("${biome.zhName} · ${biome.name}", 3.0f)
+                val tag = if (isEndlessMap) " · 无限流" else ""
+                showBanner("${biome.zhName}$tag", 2.8f)
             }
             GamePhase.PLAY -> {}
         }
@@ -413,7 +459,6 @@ internal class CinderwatchSim(
             bannerT -= rdt
             if (bannerT <= 0f) bannerText = null
         }
-        battleFlashIntensity = (battleFlashIntensity - rdt * 3.8f).coerceAtLeast(0f)
         islandShake = (islandShake - rdt * 2.4f).coerceAtLeast(0f)
 
         if (paused) return
@@ -435,27 +480,20 @@ internal class CinderwatchSim(
             GamePhase.CLEAR -> {
                 updateProjectiles(dt)
                 updateBoltsAndParticles(dt)
-                if (phaseT > 2.2f) {
-                    level++
-                    enterPhase(GamePhase.CRUMBLE)
-                }
+                if (phaseT > 2.4f) enterPhase(GamePhase.CRUMBLE)
             }
             GamePhase.DEFEAT -> {
                 updateBoltsAndParticles(dt)
-                if (phaseT > 3.0f) {
-                    level = 0
-                    enterPhase(GamePhase.CRUMBLE)
-                }
+                if (phaseT > 2.8f) enterPhase(GamePhase.CRUMBLE)
             }
             GamePhase.CRUMBLE -> {
                 updateBoltsAndParticles(dt)
-                if (phaseT > 1.55f) enterPhase(GamePhase.RISE)
+                if (phaseT > 1.5f) enterPhase(GamePhase.RISE)
             }
             GamePhase.RISE -> {
                 updateBoltsAndParticles(dt)
-                if (phaseT > 1.55f) {
-                    triggerFlash(biome.beacon.x, biome.beacon.y + 1.2f, biome.beacon.z, 0xFFA040, 2.5f)
-                    spawnBurst(biome.beacon.x, biome.beacon.y + 0.8f, biome.beacon.z, 18, 0xFF9A3C, 4.5f)
+                if (phaseT > 1.5f) {
+                    spawnBurst(biome.beacon.x, biome.beacon.y + 0.8f, biome.beacon.z, 16, 0xFF9A3C, 4.5f)
                     beginBattle(first = false)
                 }
             }
@@ -463,45 +501,56 @@ internal class CinderwatchSim(
     }
 
     private fun startWave() {
-        waveInBiome = (waveInBiome % 5) + 1
-        bossWave = waveInBiome == 5
+        waveInBiome++
+        recordWaveReached(waveInBiome)
+        bossWave = (waveInBiome % 5 == 0)
         spawning = true
         waveT = 0f
         spawnQueue.clear()
 
-        val hpMul = (1f + 0.16f * (waveInBiome - 1)) * (1f + 0.28f * level)
+        // Smooth difficulty ramp across waves 1..50, and unbounded quadratic escalation in Map 5 Endless mode
+        val w = (waveInBiome - 1).toFloat()
+        val endlessBonus = if (isEndlessMap) (0.008f * w * w) else (0.003f * w * w)
+        val hpMul = (1f + 0.16f * w + endlessBonus) * (1f + 0.20f * biomeIndex)
         val pool = when (biome.key) {
             "frost" -> listOf("skel", "wolf", "golem", "wraith", "gargoyle", "brute")
             "fen" -> listOf("toad", "slime", "spider", "wisp", "brood", "skel")
             "ember" -> listOf("bomber", "gargoyle", "golem", "wisp", "knight", "ghoul")
-            "dunes" -> listOf("mummy", "scarab", "ghoul", "bomber", "knight", "bat")
+            "dunes" -> listOf("mummy", "scarab", "ghoul", "bomber", "knight", "bat", "golem", "necro")
             else -> listOf("skel", "rat", "slime", "ghoul", "knight", "bat", "necro", "drummer")
         }
 
         var t = 0.4f
         if (bossWave) {
-            spawnQueue.add(SpawnEntry(1.4f, biome.bossType, 1f + 0.35f * level))
+            val bossCount = if (isEndlessMap && waveInBiome >= 25) (1 + waveInBiome / 25).coerceAtMost(3) else 1
+            repeat(bossCount) { bi ->
+                spawnQueue.add(SpawnEntry(1.2f + bi * 2.2f, biome.bossType, hpMul * 1.15f))
+            }
             audio.play(SfxKind.BOSS_HORN, 0.9f)
             val bossName = MONSTER_DEFS[biome.bossType]?.name ?: "Boss"
-            showBanner("Wave $totalWave · BOSS $bossName", 3.4f)
+            showBanner("Wave $waveInBiome · BOSS $bossName", 3.2f)
         } else {
-            audio.play(SfxKind.HORN, 0.75f)
-            showBanner("Wave $totalWave", 2.0f)
+            audio.play(SfxKind.HORN, 0.72f)
+            if (waveInBiome == 1 || waveInBiome % 5 == 1) {
+                showBanner("Wave $waveInBiome", 1.8f)
+            }
         }
 
-        val groups = 3 + waveInBiome + level.coerceAtMost(3)
+        val groups = (3 + (waveInBiome / 2).coerceAtMost(8) + biomeIndex.coerceAtMost(3))
+        val tempo = (1f - waveInBiome * 0.012f).coerceAtLeast(0.45f)
         for (g in 0 until groups) {
-            val type = pool[rng.nextInt(pool.size.coerceAtMost(2 + waveInBiome + level))]
+            val unlockedTier = (2 + waveInBiome / 2 + biomeIndex).coerceAtMost(pool.size)
+            val type = pool[rng.nextInt(unlockedTier)]
             val count = when (type) {
                 "rat", "scarab", "spider", "wisp" -> rng.nextInt(4, 7)
-                "golem", "brute", "brood", "necro" -> 1
+                "golem", "brute", "brood", "necro" -> 1 + (waveInBiome / 15).coerceAtMost(2)
                 else -> rng.nextInt(2, 5)
             }
             for (k in 0 until count) {
                 spawnQueue.add(SpawnEntry(t, type, hpMul))
-                t += 0.42f + rng.nextFloat() * 0.25f
+                t += (0.40f + rng.nextFloat() * 0.22f) * tempo
             }
-            t += 1.0f + rng.nextFloat() * 0.8f
+            t += (0.9f + rng.nextFloat() * 0.7f) * tempo
         }
         val sorted = spawnQueue.sortedBy { it.t }
         spawnQueue.clear()
@@ -512,25 +561,33 @@ internal class CinderwatchSim(
         if (spawning) {
             waveT += dt
             while (spawnQueue.isNotEmpty() && spawnQueue.first().t <= waveT) {
-                if (monsters.size >= 42) break
+                if (monsters.size >= 40) break
                 val e = spawnQueue.removeFirst()
                 spawnMonster(e.type, e.hpMul)
             }
             if (spawnQueue.isEmpty()) {
                 spawning = false
+                gold += 26 + (waveInBiome.coerceAtMost(30) * 6) + biomeIndex * 10
                 if (!bossWave) {
-                    gold += 26 + waveInBiome * 9 + level * 10
-                    nextWaveIn = 6.5f
+                    nextWaveIn = 5.8f
                 }
             }
         } else if (bossWave) {
             if (monsters.none { !it.dead }) {
-                enterPhase(GamePhase.CLEAR)
+                bossWave = false
+                if (!isEndlessMap && waveInBiome >= CLEAR_WAVE_TARGET) {
+                    recordWaveReached(CLEAR_WAVE_TARGET)
+                    enterPhase(GamePhase.CLEAR)
+                } else {
+                    gold += 45 + biomeIndex * 15
+                    nextWaveIn = 6.2f
+                }
             }
         } else {
             nextWaveIn -= dt
             if (nextWaveIn <= 0f) startWave()
         }
+
         if (lives <= 0 && phase == GamePhase.PLAY) {
             enterPhase(GamePhase.DEFEAT)
         }
@@ -603,12 +660,11 @@ internal class CinderwatchSim(
         if (manual || phase != GamePhase.PLAY) return
         aiThinkT -= dt
         if (aiThinkT > 0f) return
-        aiThinkT = if (towers.size < 3) 0.35f else 0.9f
+        aiThinkT = if (towers.size < 3) 0.35f else 0.85f
 
         val occupied = towers.map { it.pad.id }.toSet()
         val emptyPads = biome.pads.filter { it.id !in occupied }
 
-        // Prefer building balanced 4-tower mix first, then upgrading
         if (emptyPads.isNotEmpty() && (towers.size < 6 || rng.nextFloat() < 0.65f)) {
             val counts = TowerKind.entries.associateWith { k -> towers.count { it.kind == k } }
             val desired = when {
@@ -619,7 +675,6 @@ internal class CinderwatchSim(
                 else -> TowerKind.entries.minByOrNull { counts.getValue(it) } ?: TowerKind.ARCHER
             }
             if (gold >= desired.cost[0]) {
-                // Pick pad near middle of road for best coverage
                 val targetS = biome.pathLength * (0.35f + rng.nextFloat() * 0.4f)
                 val pad = emptyPads.minByOrNull { kotlin.math.abs(it.s - targetS) } ?: emptyPads.first()
                 buildTower(pad, desired, byPlayer = false)
@@ -671,7 +726,6 @@ internal class CinderwatchSim(
                 continue
             }
 
-            // Acquire furthest-along enemy in range
             val r2 = t.range * t.range
             val target = monsters
                 .filter { !it.dead && (t.kind.canHitAir || !it.def.fly) }
@@ -717,7 +771,6 @@ internal class CinderwatchSim(
                             splash = t.kind.splash[t.level],
                         )
                     )
-                    triggerFlash(t.pad.x, fireY, t.pad.z, 0xFF9030, 1.4f)
                     audio.play(SfxKind.CANNON, 0.72f)
                 }
                 TowerKind.SPIRE -> {
@@ -742,7 +795,6 @@ internal class CinderwatchSim(
                         jump++
                     }
                     bolts.add(SimBolt(pts))
-                    triggerFlash(target.x, target.y + 1.0f, target.z, 0x70D0FF, 1.7f)
                     audio.play(SfxKind.ZAP, 0.62f)
                 }
                 TowerKind.GUARD -> {}
@@ -802,7 +854,6 @@ internal class CinderwatchSim(
     }
 
     private fun updateMonsters(dt: Float) {
-        // War drummer haste aura
         val drummers = monsters.filter { !it.dead && it.def.type == "drummer" }
         val it = monsters.iterator()
         val newlySpawned = mutableListOf<Triple<String, Float, Float>>()
@@ -832,7 +883,7 @@ internal class CinderwatchSim(
             }
             if (m.def.spawnsType != null) {
                 m.summonCool -= dt
-                if (m.summonCool <= 0f && monsters.size + newlySpawned.size < 42) {
+                if (m.summonCool <= 0f && monsters.size + newlySpawned.size < 40) {
                     m.summonCool = 6.2f
                     newlySpawned.add(Triple(m.def.spawnsType, m.s, m.lat))
                 }
@@ -843,6 +894,7 @@ internal class CinderwatchSim(
 
             if (!blocked) {
                 var spd = m.def.speed
+                if (isEndlessMap && waveInBiome > 10) spd *= (1f + (waveInBiome - 10) * 0.008f).coerceAtMost(1.45f)
                 if (m.chillT > 0f) spd *= 0.58f
                 if (m.hasteT > 0f) spd *= 1.32f
                 if (m.def.type == "ghoul" && m.hp < m.maxHp * 0.65f) spd *= 1.35f
@@ -857,7 +909,6 @@ internal class CinderwatchSim(
             m.yaw = atan2(pt.tx, pt.tz)
 
             if (m.s >= biome.pathLength - 0.8f) {
-                // Reached keep beacon!
                 lives = (lives - (if (m.def.boss) 5 else 1)).coerceAtLeast(0)
                 m.dead = true
                 spawnBurst(biome.gate.x, biome.gate.y + 0.9f, biome.gate.z, 10, 0xFF4528, 3.8f)
@@ -869,7 +920,7 @@ internal class CinderwatchSim(
         }
 
         for ((spType, spS, spLat) in newlySpawned) {
-            spawnMonster(spType, hpMul = 0.85f + 0.2f * level, startS = (spS - 0.4f).coerceAtLeast(0.5f), latOverride = spLat)
+            spawnMonster(spType, hpMul = 0.85f + 0.2f * biomeIndex, startS = (spS - 0.4f).coerceAtLeast(0.5f), latOverride = spLat)
         }
     }
 
@@ -883,18 +934,16 @@ internal class CinderwatchSim(
             slain++
             gold += m.def.gold
             killerTower?.let { it.kills++ }
-            spawnBurst(m.x, m.y + 0.55f, m.z, if (m.def.boss) 28 else 8, if (m.def.boss) 0xFFAA44 else 0xE8C884, if (m.def.boss) 5.5f else 3.0f)
-            // Golden coin pop!
+            spawnBurst(m.x, m.y + 0.55f, m.z, if (m.def.boss) 24 else 7, if (m.def.boss) 0xFFAA44 else 0xE8C884, if (m.def.boss) 5.5f else 3.0f)
             particles.add(SimParticle(m.x, m.y + 0.9f, m.z, 0f, 3.6f, 0f, 0.75f, 0.75f, 0.22f, 0xFFD84A, grav = 7f))
             audio.play(SfxKind.COIN, if (m.def.boss) 0.9f else 0.35f)
 
-            if (m.def.splits && m.def.scale > 0.8f && monsters.size < 40) {
+            if (m.def.splits && m.def.scale > 0.8f && monsters.size < 38) {
                 spawnMonster("scarab", hpMul = 1.0f, startS = (m.s - 0.3f).coerceAtLeast(0.5f), latOverride = m.lat - 0.35f)
                 spawnMonster("scarab", hpMul = 1.0f, startS = (m.s + 0.2f).coerceAtLeast(0.5f), latOverride = m.lat + 0.35f)
             }
             if (m.def.bomber) {
-                triggerFlash(m.x, m.y + 0.8f, m.z, 0xFF7028, 1.8f)
-                spawnBurst(m.x, m.y + 0.6f, m.z, 16, 0xFF8833, 4.5f)
+                spawnBurst(m.x, m.y + 0.6f, m.z, 14, 0xFF8833, 4.5f)
                 audio.play(SfxKind.CANNON, 0.65f)
             }
         }
@@ -943,8 +992,7 @@ internal class CinderwatchSim(
                         }
                     }
                 }
-                triggerFlash(s.tx, s.ty + 0.8f, s.tz, 0xFF7B28, 2.2f)
-                spawnBurst(s.tx, s.ty + 0.3f, s.tz, 14, 0xFF8C32, 4.8f)
+                spawnBurst(s.tx, s.ty + 0.3f, s.tz, 12, 0xFF8C32, 4.8f)
                 islandShake = (islandShake + 0.25f).coerceAtMost(0.8f)
                 si.remove()
             }
@@ -973,14 +1021,8 @@ internal class CinderwatchSim(
         }
     }
 
-    private fun triggerFlash(x: Float, y: Float, z: Float, color: Int, intensity: Float) {
-        battleFlashPos = Vec3Data(x, y, z)
-        battleFlashColor = color
-        battleFlashIntensity = intensity
-    }
-
     private fun spawnBurst(x: Float, y: Float, z: Float, count: Int, color: Int, speed: Float) {
-        val cap = (56 - particles.size).coerceAtLeast(0)
+        val cap = (36 - particles.size).coerceAtLeast(0)
         val n = count.coerceAtMost(cap)
         for (i in 0 until n) {
             val ang = rng.nextFloat() * (2f * PI.toFloat())
@@ -1008,7 +1050,8 @@ internal class CinderwatchSim(
             biomeIndex = biomeIndex,
             biomeName = biome.name,
             biomeZh = biome.zhName,
-            wave = totalWave,
+            wave = currentWaveDisplay,
+            isEndlessMap = isEndlessMap,
             lives = lives,
             gold = gold,
             slain = slain,
@@ -1017,7 +1060,6 @@ internal class CinderwatchSim(
             manual = manual,
             paused = paused,
             speed = speed,
-            muted = audio.muted,
             callable = callable,
             callBonus = if (callable) (nextWaveIn * 3f).toInt() else 0,
             selectedPadId = selectedPadId,
@@ -1028,6 +1070,8 @@ internal class CinderwatchSim(
             sellArmed = sellArmed,
             banner = bannerText,
             towersBuilt = towers.size,
+            bestWaves = bestWaves.toList(),
+            unlockedMaps = List(biomes.size) { isMapUnlocked(it) },
         )
     }
 }
