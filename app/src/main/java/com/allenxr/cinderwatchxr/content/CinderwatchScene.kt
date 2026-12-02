@@ -49,14 +49,15 @@ internal class CinderwatchScene(
     companion object {
         private const val BASE_WORLD_SCALE = 0.0285f // 36 units -> ~1.03m horizontal square diorama
         private const val FIXED_YAW_DEG = -90f       // Cave (-X) -> farthest back (-Z); island squarely faces user
-        private const val FIXED_PITCH_DEG = 20f      // Gentle tabletop tilt facing viewer
-        private const val ROOT_Y = -0.06f            // Centered island with generous room for far-top tilted HUD
+        private const val FIXED_PITCH_DEG = 0f       // Strictly level / horizontal parallel to real floor
+        private const val ROOT_Y = -0.22f            // Slab bottom hugs CaptionBar (~3.5cm margin) with zero wasted void
         private const val RANGE_SEGS = 28
         private const val SEL_SEGS = 14
         private const val ARROW_POOL = 24
         private const val SHELL_POOL = 10
         private const val BOLT_POOL = 18
         private const val PARTICLE_POOL = 36
+        private const val HP_BAR_POOL = 28
         private const val WEATHER_COUNT = 18
         private const val FALL_DROPS = 10
         private const val BEACON_SPARKS = 6
@@ -127,6 +128,8 @@ internal class CinderwatchScene(
     private val debrisWarmMat = unlitAdd(0xFF9638).apply { toGlobal() }
     private val debrisGoldMat = unlitAdd(0xFFE055).apply { toGlobal() }
     private val debrisStoneMat = unlitOpaque(0x9A8E7C).apply { toGlobal() }
+    private val hpBgMat = unlitOpaque(0x1A1012).apply { toGlobal() }
+    private val hpFillMat = unlitOpaque(0xF02E24).apply { toGlobal() }
 
     // Selection & attack range rings
     private val selSegments = mutableListOf<Entity>()
@@ -145,15 +148,18 @@ internal class CinderwatchScene(
     private val weatherZ = FloatArray(WEATHER_COUNT)
     private val weatherPhase = FloatArray(WEATHER_COUNT)
 
-    // Combat VFX pools + dirty tracking
+    // Combat VFX pools + body-matched 3D monster HP bar pool + dirty tracking
+    private data class HpBarSlot(val root: Entity, val bg: Entity, val fill: Entity)
     private val arrowPool = mutableListOf<Entity>()
     private val shellPool = mutableListOf<Entity>()
     private val boltPool = mutableListOf<Entity>()
     private val particlePool = mutableListOf<Entity>()
+    private val hpBarPool = mutableListOf<HpBarSlot>()
     private var prevArrowCount = ARROW_POOL
     private var prevShellCount = SHELL_POOL
     private var prevBoltCount = BOLT_POOL
     private var prevParticleCount = PARTICLE_POOL
+    private var prevHpBarCount = HP_BAR_POOL
     private var prevSelVisible = true
 
     private var clockSec = 0f
@@ -278,6 +284,31 @@ internal class CinderwatchScene(
             vfxLayer.addChild(e)
             particlePool.add(e)
         }
+        // Pooled full-3D billboarded red HP bars above monsters (sized dynamically to each monster/boss)
+        repeat(HP_BAR_POOL) { i ->
+            val barRoot = makeGroup("hp_root_$i").apply {
+                transform.setScaleVector(Vector3(0.0001f))
+                components.set(
+                    LookAtComponent().apply {
+                        setViewerAsTarget()
+                        alignLocalUpToWorldUp = false
+                        lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
+                    }
+                )
+            }
+            val bg = makeGroup("hp_bg_$i").apply {
+                components.set(ModelComponent(unitBoxMesh, hpBgMat))
+                transform.setPosition(Vector3(0f, 0f, -0.025f))
+            }
+            val fill = makeGroup("hp_fill_$i").apply {
+                components.set(ModelComponent(unitBoxMesh, hpFillMat))
+                transform.setPosition(Vector3(0f, 0f, 0.025f))
+            }
+            barRoot.addChild(bg)
+            barRoot.addChild(fill)
+            vfxLayer.addChild(barRoot)
+            hpBarPool.add(HpBarSlot(barRoot, bg, fill))
+        }
 
         sim.onBiomeSwapped = { b -> onBiomeSwapped(b) }
         sim.onTowerSpawnedOrUpgraded = { t -> onTowerChanged(t) }
@@ -289,18 +320,18 @@ internal class CinderwatchScene(
     }
 
     /**
-     * Place the combined Info Bar + Control Toolbar vertically upright at the farthest-back top edge
-     * of the Volume, using SDK LookAtComponent so it smoothly stays facing the viewer around world Y!
+     * Place the combined Info Bar + Control Toolbar at the farthest-back top edge of the Volume,
+     * using full spherical LookAtComponent (both yaw + pitch tracking toward the viewer's eyes!).
      */
     fun attachTopFarHud(entity: Entity) {
         entity.setName("TopFarHudOwner")
-        entity.transform.setPosition(Vector3(0f, 0.37f, -0.46f))
+        entity.transform.setPosition(Vector3(0f, 0.21f, -0.46f))
         entity.transform.setEulerAngles(EulerAngles(0f, 0f, 0f))
-        entity.transform.setScaleVector(Vector3(1.16f))
+        entity.transform.setScaleVector(Vector3(1.06f))
         entity.components.set(
             LookAtComponent().apply {
                 setViewerAsTarget()
-                alignLocalUpToWorldUp = true
+                alignLocalUpToWorldUp = false
                 lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
             }
         )
@@ -308,31 +339,33 @@ internal class CinderwatchScene(
     }
 
     /**
-     * When the 5-map dropdown expands, shift TopFarHud cleanly forward of the cliff rocks and center
-     * vertically inside the Volume bounds so the Info Bar, Toolbar, and all 5 map rows stay 100% unclipped.
+     * When the 5-map dropdown expands, float TopFarHud right to the front of the Volume (`z = +0.36m`)
+     * in front of all cliffs, towers, and bosses so NOTHING in 3D space can ever occlude the map menu!
      */
     fun setMapMenuOpen(open: Boolean) {
         val ent = topFarHudEntity ?: return
         if (open) {
-            ent.transform.setPosition(Vector3(0f, 0.26f, -0.22f))
+            ent.transform.setPosition(Vector3(0f, 0.07f, 0.36f))
+            ent.transform.setScaleVector(Vector3(0.76f))
         } else {
-            ent.transform.setPosition(Vector3(0f, 0.37f, -0.46f))
+            ent.transform.setPosition(Vector3(0f, 0.21f, -0.46f))
+            ent.transform.setScaleVector(Vector3(1.06f))
         }
     }
 
     /**
      * Register the floating 3D pad build/upgrade mini-panel that tracks directly above any clicked 3D pad/tower.
-     * Kept upright and always facing the viewer via LookAtComponent; enabled=true for stable ROM accessibility.
+     * Uses full spherical LookAtComponent (yaw + pitch) toward viewer; enabled=true for stable ROM accessibility.
      */
     fun attachPadFloatMenu(entity: Entity) {
         entity.setName("PadFloatMenuOwner")
-        entity.transform.setPosition(Vector3(0f, 0.08f, -0.10f))
+        entity.transform.setPosition(Vector3(0f, -0.05f, -0.10f))
         entity.transform.setEulerAngles(EulerAngles(0f, 0f, 0f))
-        entity.transform.setScaleVector(Vector3(0.92f))
+        entity.transform.setScaleVector(Vector3(0.86f))
         entity.components.set(
             LookAtComponent().apply {
                 setViewerAsTarget()
-                alignLocalUpToWorldUp = true
+                alignLocalUpToWorldUp = false
                 lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
             }
         )
@@ -656,10 +689,10 @@ internal class CinderwatchScene(
                     2.2f
                 }
                 val worldPos = islandPointToContainerMeters(selPad.x, selPad.y + towerTop, selPad.z, bobY)
-                // Clamp gently inside Volume bounds and cleanly below TopFarHud
-                val cx = worldPos.x.coerceIn(-0.48f, 0.48f)
-                val cy = (worldPos.y + 0.055f).coerceIn(-0.04f, 0.25f)
-                val cz = (worldPos.z + 0.06f).coerceIn(-0.38f, 0.48f)
+                // Clamp gently inside tight 1.16x0.82x1.16 Volume bounds and cleanly below TopFarHud
+                val cx = worldPos.x.coerceIn(-0.42f, 0.42f)
+                val cy = (worldPos.y + 0.055f).coerceIn(-0.18f, 0.14f)
+                val cz = (worldPos.z + 0.05f).coerceIn(-0.38f, 0.44f)
                 menuEnt.transform.setPosition(Vector3(cx, cy, cz))
                 menuEnt.enabled = true
             }
@@ -668,7 +701,7 @@ internal class CinderwatchScene(
                 prevSelVisible = false
                 for (seg in selSegments) seg.transform.setScaleVector(Vector3(0.0001f))
                 for (seg in rangeSegments) seg.transform.setScaleVector(Vector3(0.0001f))
-                padFloatMenuEntity?.transform?.setPosition(Vector3(0f, 0.08f, -0.10f))
+                padFloatMenuEntity?.transform?.setPosition(Vector3(0f, -0.05f, -0.10f))
             }
         }
 
@@ -684,16 +717,34 @@ internal class CinderwatchScene(
             }
         }
 
-        // 6. Update 3D Monsters & Footmen
+        // 6. Update 3D Monsters, Body-Matched 3D Red Health Bars, & Footmen
+        var hpIdx = 0
         for (m in sim.monsters) {
-            val ent = monsterVisuals[m.id] ?: continue
+            val ent = monsterVisuals[m.id]
             val bob = if (m.def.fly) 0f else abs(sin(m.animPhase)) * 0.14f * m.def.scale
-            val roll = if (m.def.fly) sin(m.animPhase) * 9f else sin(m.animPhase) * 6.5f
-            val hitScale = if (m.hitFlashT > 0f) 1.15f else 1.0f
-            ent.transform.setPosition(Vector3(m.x, m.y + bob, m.z))
-            ent.transform.setEulerAngles(EulerAngles(0f, m.yaw * RAD_TO_DEG, roll))
-            ent.transform.setScaleVector(Vector3(m.def.scale * hitScale))
+            if (ent != null) {
+                val roll = if (m.def.fly) sin(m.animPhase) * 9f else sin(m.animPhase) * 6.5f
+                val hitScale = if (m.hitFlashT > 0f) 1.15f else 1.0f
+                ent.transform.setPosition(Vector3(m.x, m.y + bob, m.z))
+                ent.transform.setEulerAngles(EulerAngles(0f, m.yaw * RAD_TO_DEG, roll))
+                ent.transform.setScaleVector(Vector3(m.def.scale * hitScale))
+            }
+            if (hpIdx < HP_BAR_POOL && !m.dead && m.maxHp > 0f && sim.phase == GamePhase.PLAY) {
+                val slot = hpBarPool[hpIdx++]
+                val ratio = (m.hp / m.maxHp).coerceIn(0.02f, 1f)
+                val (barW, barH, headH) = hpBarMetrics(m.def)
+                slot.root.transform.setPosition(Vector3(m.x, m.y + bob + headH, m.z))
+                slot.root.transform.setScaleVector(Vector3(1f, 1f, 1f))
+                slot.bg.transform.setScaleVector(Vector3(barW + 0.08f, barH + 0.06f, 0.03f))
+                val fillW = (barW * ratio).coerceAtLeast(0.04f)
+                slot.fill.transform.setPosition(Vector3(-(barW - fillW) * 0.5f, 0f, 0.025f))
+                slot.fill.transform.setScaleVector(Vector3(fillW, barH, 0.03f))
+            }
         }
+        for (i in hpIdx until prevHpBarCount) {
+            hpBarPool[i].root.transform.setScaleVector(Vector3(0.0001f))
+        }
+        prevHpBarCount = hpIdx
         for (f in sim.footmen) {
             val ent = footmanVisuals[f.id] ?: continue
             val bob = abs(sin(f.animPhase)) * 0.09f
@@ -828,8 +879,27 @@ internal class CinderwatchScene(
             unitBoxMesh, unitSphereMesh, padGoldMat, selGoldMat, rangeRingMat,
             flameOuterMat, flameInnerMat, arrowMat, shellMat, boltMat,
             weatherMat, fallMat, sparkMat, debrisWarmMat, debrisGoldMat, debrisStoneMat,
+            hpBgMat, hpFillMat,
         ).forEach { runCatching { it.close() } }
     }
+}
+
+private data class HpBarSpec(val width: Float, val height: Float, val headOffsetY: Float)
+
+/** Body-matched 3D red HP bar dimensions & hover height per monster archetype / Boss. */
+private fun hpBarMetrics(def: MonsterDef): HpBarSpec = when {
+    def.boss -> when (def.type) {
+        "queen" -> HpBarSpec(width = 2.45f, height = 0.26f, headOffsetY = 2.75f)
+        else    -> HpBarSpec(width = 2.70f, height = 0.28f, headOffsetY = 4.35f)
+    }
+    def.type == "golem" || def.type == "brute" ->
+        HpBarSpec(width = 1.45f, height = 0.20f, headOffsetY = 2.45f * def.scale)
+    def.type in setOf("rat", "scarab", "spider", "slime", "toad", "wolf", "brood") ->
+        HpBarSpec(width = 0.88f * def.scale, height = 0.14f, headOffsetY = 1.15f * def.scale)
+    def.fly ->
+        HpBarSpec(width = 0.96f * def.scale, height = 0.14f, headOffsetY = 1.25f * def.scale)
+    else ->
+        HpBarSpec(width = 1.02f * def.scale, height = 0.16f, headOffsetY = 1.85f * def.scale)
 }
 
 private data class LightingPreset(
