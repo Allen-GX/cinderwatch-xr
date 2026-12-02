@@ -39,6 +39,7 @@ internal fun CinderwatchSpatialView(
                             onMapMenuChanged(false)
                             activeSim.selectPad(padId)
                         } else {
+                            onMapMenuChanged(false)
                             activeSim.clearSelection()
                         }
                         onHudRefresh()
@@ -159,6 +160,10 @@ internal fun CinderwatchSpatialView(
                     },
                     onUpgrade = {
                         activeSim.upgradeSelected()
+                        onHudRefresh()
+                    },
+                    onFrenzy = {
+                        activeSim.activateFrenzySelected()
                         onHudRefresh()
                     },
                     onSell = {

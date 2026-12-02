@@ -16,6 +16,7 @@ import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
 import com.pico.spatial.core.ecs.resource.ShapeResource
+import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
@@ -33,13 +34,13 @@ import kotlin.random.Random
 /**
  * True Native Stereoscopic 3D Volumetric Tabletop Diorama for Cinderwatch XR (90 FPS locked).
  *
- * - Horizontally oriented facing the user (`FIXED_YAW = -90°`) so the monster spawn cave (`x = -14.5`)
- *   always sits at the farthest back edge (`-Z`) of the Volume.
+ * - Horizontally oriented facing the user (`FIXED_YAW = -90°`, strictly level `FIXED_PITCH = 0°`) so the
+ *   monster spawn cave (`x = -14.5`) always sits at the farthest back edge (`-Z`) of the Volume.
  * - Supports smooth two-hand pinch scale (`adjustZoom`) with zero accidental single-hand map rotation.
- * - Hosts two native 3D Compose `AttachmentPanel`s:
- *   1. `TopFarHud`: Combined Info Bar + Control Toolbar anchored at the farthest-back top edge of the
- *      Volume, tilted upward toward the user (`-26°` pitch) for effortless reading & pinching when pulled close.
- *   2. `PadFloatMenu`: Compact Build/Upgrade/Sell card floating directly above the tapped 3D pad or tower model.
+ * - Positions two native 3D Compose UI panel owners (declared with Spatial Accessibility in `CinderwatchSpatialView.kt`):
+ *   1. `TopFarHud`: Combined Info Bar + Control Toolbar anchored at the farthest-back top edge of the Volume,
+ *      spherically billboarded toward the viewer via `LookAtComponent`.
+ *   2. `PadFloatMenu`: Compact Build/Upgrade/Frenzy/Sell card floating directly above the tapped 3D pad or tower.
  */
 internal class CinderwatchScene(
     private val scope: CoroutineScope,
@@ -77,7 +78,7 @@ internal class CinderwatchScene(
     var targetZoom: Float = 1.0f
     private var curZoom: Float = 1.0f
 
-    // 3D AttachmentPanel owners
+    // 3D UI panel entity owners (declared in CinderwatchSpatialView.kt)
     private var topFarHudEntity: Entity? = null
     private var padFloatMenuEntity: Entity? = null
 
@@ -100,7 +101,9 @@ internal class CinderwatchScene(
         val holder: Entity,
         var model: Entity?,
         val flame: Entity?,
+        val levelBadge: Entity,
         var levelLoaded: Int,
+        var frenzyBadgeActive: Boolean,
         var loadSeq: Int,
     )
     private val towerVisuals = HashMap<Int, TowerVisual>()
@@ -114,6 +117,7 @@ internal class CinderwatchScene(
     // Shared global primitive meshes & glowing additive materials
     private val unitBoxMesh = MeshResource.createBox(Vector3(1f, 1f, 1f)).apply { toGlobal() }
     private val unitSphereMesh = MeshResource.createSphere(0.5f).apply { toGlobal() }
+    private val badgeBoxMesh = MeshResource.createBox(Vector3(1.22f, 0.50f, 0.02f)).apply { toGlobal() }
     private val padGoldMat = unlitAdd(0xE8B04A).apply { toGlobal() }
     private val selGoldMat = unlitAdd(0xFFD970).apply { toGlobal() }
     private val rangeRingMat = unlitAdd(0xFFAA44).apply { toGlobal() }
@@ -130,6 +134,11 @@ internal class CinderwatchScene(
     private val debrisStoneMat = unlitOpaque(0x9A8E7C).apply { toGlobal() }
     private val hpBgMat = unlitOpaque(0x1A1012).apply { toGlobal() }
     private val hpFillMat = unlitOpaque(0xF02E24).apply { toGlobal() }
+
+    // Pre-rendered crisp floating Lv.1..Lv.5 (+ Frenzy) 3D pill badges above every built tower
+    private val badgeTextures = mutableListOf<TextureResource>()
+    private val levelBadgeMats: List<UnlitMaterial> = buildLevelBadgeMaterials(false, badgeTextures)
+    private val frenzyBadgeMats: List<UnlitMaterial> = buildLevelBadgeMaterials(true, badgeTextures)
 
     // Selection & attack range rings
     private val selSegments = mutableListOf<Entity>()
@@ -339,14 +348,14 @@ internal class CinderwatchScene(
     }
 
     /**
-     * When the 5-map dropdown expands, float TopFarHud right to the front of the Volume (`z = +0.36m`)
-     * in front of all cliffs, towers, and bosses so NOTHING in 3D space can ever occlude the map menu!
+     * When the 5-map dropdown expands, float TopFarHud cleanly above the center of the map
+     * (`z = +0.04m, y = +0.19m`) — comfortable reading distance, not too close to the face, and above towers/bosses!
      */
     fun setMapMenuOpen(open: Boolean) {
         val ent = topFarHudEntity ?: return
         if (open) {
-            ent.transform.setPosition(Vector3(0f, 0.07f, 0.36f))
-            ent.transform.setScaleVector(Vector3(0.76f))
+            ent.transform.setPosition(Vector3(0f, 0.19f, 0.04f))
+            ent.transform.setScaleVector(Vector3(0.88f))
         } else {
             ent.transform.setPosition(Vector3(0f, 0.21f, -0.46f))
             ent.transform.setScaleVector(Vector3(1.06f))
@@ -432,6 +441,11 @@ internal class CinderwatchScene(
         padMarkers.clear()
         padEntityToId.clear()
 
+        // Invisible ground-plane tap receiver (NO HoverEffect) so tapping any empty spot on the map dismisses the pad menu!
+        val groundTap = createGroundDismissCollider(biome.key)
+        padColliderLayer.addChild(groundTap)
+        padColliders.add(groundTap)
+
         for (pad in biome.pads) {
             val hit = makeGroup("pad_${pad.id}").apply {
                 transform.setPosition(Vector3(pad.x, pad.y + 0.55f, pad.z))
@@ -484,7 +498,8 @@ internal class CinderwatchScene(
             transform.setEulerAngles(EulerAngles(0f, tower.pad.face * RAD_TO_DEG, 0f))
             entitiesLayer.addChild(this)
         }
-        val mount = towerMounts[tower.kind]?.getOrNull(tower.level)
+        val visualLvl = tower.level.coerceAtMost(2)
+        val mount = towerMounts[tower.kind]?.getOrNull(visualLvl)
         val flame = existing?.flame ?: makeGroup("tflame_${tower.id}").apply {
             components.set(ModelComponent(unitSphereMesh, if (tower.kind == TowerKind.SPIRE) boltMat else flameOuterMat))
             holder.addChild(this)
@@ -493,12 +508,42 @@ internal class CinderwatchScene(
         flame.transform.setPosition(Vector3(fp.x, fp.y + 0.12f, fp.z))
         flame.transform.setScaleVector(Vector3(mount?.flameSize ?: 0.35f))
 
-        existing?.model?.let { old -> runCatching { old.destroy() } }
-        val nextSeq = (existing?.loadSeq ?: 0) + 1
-        val vis = TowerVisual(holder, null, flame, tower.level, nextSeq)
+        val extraBadgeY = when {
+            tower.level >= 4 -> 1.35f
+            tower.level == 3 -> 1.15f
+            else -> 0.95f
+        }
+        val topY = (mount?.top ?: 2.8f) + extraBadgeY
+        val lvMat = levelBadgeMats[tower.level.coerceIn(0, 4)]
+        val badge = existing?.levelBadge ?: makeGroup("tlv_${tower.id}").apply {
+            components.set(ModelComponent(badgeBoxMesh, lvMat))
+            components.set(
+                LookAtComponent().apply {
+                    setViewerAsTarget()
+                    alignLocalUpToWorldUp = false
+                    lookAtForwardDirection = LookAtForwardDirection.POSITIVE_Z
+                }
+            )
+            holder.addChild(this)
+        }
+        badge.transform.setPosition(Vector3(0f, topY, 0f))
+        badge.components.set(ModelComponent(badgeBoxMesh, if (tower.frenzyT > 0f) frenzyBadgeMats[tower.level.coerceIn(0, 4)] else lvMat))
+
+        val modelChanged = existing == null || existing.model == null || existing.levelLoaded.coerceAtMost(2) != visualLvl
+        val baseSeq = existing?.loadSeq ?: 0
+        val nextSeq = if (modelChanged) baseSeq + 1 else baseSeq
+        val keptModel = if (modelChanged) {
+            existing?.model?.let { old -> runCatching { old.destroy() } }
+            null
+        } else {
+            existing?.model
+        }
+        val vis = TowerVisual(holder, keptModel, flame, badge, tower.level, tower.frenzyT > 0f, nextSeq)
         towerVisuals[tower.id] = vis
 
-        val glbPath = mount?.glbAsset ?: "cinderwatch3d/towers/${tower.kind.key}_${tower.level}.glb"
+        if (!modelChanged) return
+
+        val glbPath = mount?.glbAsset ?: "cinderwatch3d/towers/${tower.kind.key}_$visualLvl.glb"
         scope.launch {
             try {
                 val model = Entity.loadSuspend("asset://$glbPath")
@@ -587,13 +632,11 @@ internal class CinderwatchScene(
     fun syncFrame(dt: Float) {
         clockSec += dt
 
-        // 1. Smoothly damp two-hand pinch zoom & battle tremor (orientation stays horizontally locked!)
+        // 1. Smoothly damp two-hand pinch zoom (zero map shake for VR comfort!)
         val dampK = (1f - kotlin.math.exp(-dt * 10f)).coerceIn(0f, 1f)
         curZoom += (targetZoom - curZoom) * dampK
 
-        val shakeX = if (sim.islandShake > 0.01f) sin(clockSec * 57f) * 0.012f * sim.islandShake else 0f
-        val shakeY = if (sim.islandShake > 0.01f) cos(clockSec * 63f) * 0.008f * sim.islandShake else 0f
-        pitchNode.transform.setPosition(Vector3(shakeX, shakeY, 0f))
+        pitchNode.transform.setPosition(Vector3(0f, 0f, 0f))
         turntable.transform.setScaleVector(Vector3(BASE_WORLD_SCALE * curZoom))
 
         // 2. Dramatic 3D island crumble & rise animation
@@ -684,15 +727,15 @@ internal class CinderwatchScene(
             // Float PadFloatMenu tightly right above the tapped 3D pad or tower top (never overlapping TopFarHud!)
             padFloatMenuEntity?.let { menuEnt ->
                 val towerTop = if (selTower != null) {
-                    (towerMounts[selTower.kind]?.getOrNull(selTower.level)?.top ?: 2.8f) + 1.55f
+                    (towerMounts[selTower.kind]?.getOrNull(selTower.level.coerceAtMost(2))?.top ?: 2.8f) + 2.2f
                 } else {
-                    2.2f
+                    2.4f
                 }
                 val worldPos = islandPointToContainerMeters(selPad.x, selPad.y + towerTop, selPad.z, bobY)
                 // Clamp gently inside tight 1.16x0.82x1.16 Volume bounds and cleanly below TopFarHud
-                val cx = worldPos.x.coerceIn(-0.42f, 0.42f)
-                val cy = (worldPos.y + 0.055f).coerceIn(-0.18f, 0.14f)
-                val cz = (worldPos.z + 0.05f).coerceIn(-0.38f, 0.44f)
+                val cx = worldPos.x.coerceIn(-0.40f, 0.40f)
+                val cy = (worldPos.y + 0.06f).coerceIn(-0.16f, 0.14f)
+                val cz = (worldPos.z + 0.05f).coerceIn(-0.36f, 0.44f)
                 menuEnt.transform.setPosition(Vector3(cx, cy, cz))
                 menuEnt.enabled = true
             }
@@ -705,14 +748,35 @@ internal class CinderwatchScene(
             }
         }
 
-        // 5. Update 3D Towers
+        // 5. Update 3D Towers (Lv.4/Lv.5 heroic scale + Frenzy flame pulse + live frenzy badge toggle)
         for (t in sim.towers) {
             val vis = towerVisuals[t.id] ?: continue
             val p = t.buildProgress.coerceIn(0.05f, 1f)
             val ease = 1f - (1f - p) * (1f - p)
-            vis.holder.transform.setScaleVector(Vector3(0.75f + 0.25f * ease, ease, 0.75f + 0.25f * ease))
+            val tierScale = when {
+                t.level >= 4 -> 1.16f
+                t.level == 3 -> 1.08f
+                else -> 1.0f
+            }
+            vis.holder.transform.setScaleVector(
+                Vector3((0.75f + 0.25f * ease) * tierScale, ease * tierScale, (0.75f + 0.25f * ease) * tierScale)
+            )
+            val isFrenzy = t.frenzyT > 0f
+            if (vis.frenzyBadgeActive != isFrenzy) {
+                vis.frenzyBadgeActive = isFrenzy
+                val idx = t.level.coerceIn(0, 4)
+                vis.levelBadge.components.set(ModelComponent(badgeBoxMesh, if (isFrenzy) frenzyBadgeMats[idx] else levelBadgeMats[idx]))
+            }
             vis.flame?.let { fl ->
-                val fScale = if (p > 0.85f && t.frozenT <= 0f) (0.34f + 0.09f * sin(clockSec * 16f + t.id)) else 0.001f
+                val fScale = if (p > 0.85f && t.frozenT <= 0f) {
+                    if (isFrenzy) {
+                        0.58f + 0.20f * sin(clockSec * 36f + t.id)
+                    } else {
+                        (0.34f + 0.09f * sin(clockSec * 16f + t.id)) * tierScale
+                    }
+                } else {
+                    0.001f
+                }
                 fl.transform.setScaleVector(Vector3(fScale, fScale * 1.6f, fScale))
             }
         }
@@ -730,9 +794,13 @@ internal class CinderwatchScene(
                 ent.transform.setScaleVector(Vector3(m.def.scale * hitScale))
             }
             if (hpIdx < HP_BAR_POOL && !m.dead && m.maxHp > 0f && sim.phase == GamePhase.PLAY) {
-                val slot = hpBarPool[hpIdx++]
+                val slot = hpBarPool[hpIdx]
+                hpIdx += 1
                 val ratio = (m.hp / m.maxHp).coerceIn(0.02f, 1f)
-                val (barW, barH, headH) = hpBarMetrics(m.def)
+                val spec = hpBarMetrics(m.def)
+                val barW = spec.width
+                val barH = spec.height
+                val headH = spec.headOffsetY
                 slot.root.transform.setPosition(Vector3(m.x, m.y + bob + headH, m.z))
                 slot.root.transform.setScaleVector(Vector3(1f, 1f, 1f))
                 slot.bg.transform.setScaleVector(Vector3(barW + 0.08f, barH + 0.06f, 0.03f))
@@ -876,30 +944,16 @@ internal class CinderwatchScene(
         unitPool.clear()
         runCatching { root.destroy() }
         listOf(
-            unitBoxMesh, unitSphereMesh, padGoldMat, selGoldMat, rangeRingMat,
+            unitBoxMesh, unitSphereMesh, badgeBoxMesh, padGoldMat, selGoldMat, rangeRingMat,
             flameOuterMat, flameInnerMat, arrowMat, shellMat, boltMat,
             weatherMat, fallMat, sparkMat, debrisWarmMat, debrisGoldMat, debrisStoneMat,
             hpBgMat, hpFillMat,
         ).forEach { runCatching { it.close() } }
+        levelBadgeMats.forEach { runCatching { it.close() } }
+        frenzyBadgeMats.forEach { runCatching { it.close() } }
+        badgeTextures.forEach { runCatching { it.close() } }
+        badgeTextures.clear()
     }
-}
-
-private data class HpBarSpec(val width: Float, val height: Float, val headOffsetY: Float)
-
-/** Body-matched 3D red HP bar dimensions & hover height per monster archetype / Boss. */
-private fun hpBarMetrics(def: MonsterDef): HpBarSpec = when {
-    def.boss -> when (def.type) {
-        "queen" -> HpBarSpec(width = 2.45f, height = 0.26f, headOffsetY = 2.75f)
-        else    -> HpBarSpec(width = 2.70f, height = 0.28f, headOffsetY = 4.35f)
-    }
-    def.type == "golem" || def.type == "brute" ->
-        HpBarSpec(width = 1.45f, height = 0.20f, headOffsetY = 2.45f * def.scale)
-    def.type in setOf("rat", "scarab", "spider", "slime", "toad", "wolf", "brood") ->
-        HpBarSpec(width = 0.88f * def.scale, height = 0.14f, headOffsetY = 1.15f * def.scale)
-    def.fly ->
-        HpBarSpec(width = 0.96f * def.scale, height = 0.14f, headOffsetY = 1.25f * def.scale)
-    else ->
-        HpBarSpec(width = 1.02f * def.scale, height = 0.16f, headOffsetY = 1.85f * def.scale)
 }
 
 private data class LightingPreset(

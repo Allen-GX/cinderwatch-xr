@@ -157,10 +157,10 @@ internal fun TopFarCombinedHud(
             )
             ToolbarBtn(
                 label = if (hud.callable) "召下波 +${hud.callBonus}g" else "召下波",
-                desc = "Call next wave early",
+                desc = "Call next wave early for +30 gold",
                 tag = "call-wave",
                 highlighted = hud.callable,
-                widthDp = 132,
+                widthDp = 142,
                 onClick = onCallWave,
             )
             Box(Modifier.width(1.5.dp).height(30.dp).background(Color(0x668A6A3A)))
@@ -283,12 +283,16 @@ internal fun TopFarCombinedHud(
 
 /**
  * Compact 3D mini-card floating directly above the clicked 3D pad or tower model.
+ * - Shows 7-8 char functional intro for every tower archetype.
+ * - Displays exact next-level stat upgrades, Lv.4 (1000g) & Lv.5 (5000g), and 3000g 5x-speed 10s Frenzy.
+ * - Clearly distinguishes affordable (gold glow) vs unaffordable (dimmed slate + crimson price/缺钱).
  */
 @Composable
 internal fun FloatingPadMiniCard(
     hud: HudSnapshot,
     onBuild: (TowerKind) -> Unit,
     onUpgrade: () -> Unit,
+    onFrenzy: () -> Unit,
     onSell: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -302,12 +306,12 @@ internal fun FloatingPadMiniCard(
 
     Column(
         modifier = Modifier
-            .width(340.dp)
+            .width(430.dp)
             .clip(cardShape)
             .backgroundMaterial()
-            .background(Color(0xEE0B0E17))
+            .background(Color(0xF00B0E17))
             .border(1.8.dp, Color(0xFFE8B04A), cardShape)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics { contentDescription = "3D Floating Tower Action Card" }
             .testTag("floating-pad-menu"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -318,15 +322,22 @@ internal fun FloatingPadMiniCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "在此建造防御塔",
-                    color = Color(0xFFFFD970),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column {
+                    Text(
+                        text = "在此建造防御塔",
+                        color = Color(0xFFFFD970),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "点击空地可随时关闭此面板",
+                        color = Color(0xFF9E9688),
+                        fontSize = 12.sp,
+                    )
+                }
                 ToolbarBtn("✕", "Close build card", "pad-close", false, 46, onClose)
             }
-            // 2x2 compact build grid directly above the pad
+            // 2x2 build grid with crisp 7-8 char functional intro & unmistakable affordability UI
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BuildMiniBtn(TowerKind.ARCHER, hud.gold, onBuild)
                 BuildMiniBtn(TowerKind.BOMBARD, hud.gold, onBuild)
@@ -336,30 +347,74 @@ internal fun FloatingPadMiniCard(
                 BuildMiniBtn(TowerKind.GUARD, hud.gold, onBuild)
             }
         } else {
-            val stars = "★".repeat(hud.selectedTowerLevel + 1) + "☆".repeat(2 - hud.selectedTowerLevel)
+            val lvNum = hud.selectedTowerLevel + 1
+            val frenzyActive = hud.selectedFrenzyLeft > 0.05f
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${kind.titleZh}  $stars",
-                    color = Color(0xFFFFE2A0),
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${kind.titleZh}  Lv.$lvNum / 5",
+                            color = if (lvNum >= 5) Color(0xFFFFE57F) else if (lvNum == 4) Color(0xFF8BEFFF) else Color(0xFFFFE2A0),
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (frenzyActive) {
+                            Text(
+                                text = "⚡狂暴 ${String.format("%.1f", hud.selectedFrenzyLeft)}s",
+                                color = Color(0xFFFF9040),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Text(
+                        text = kind.descZh,
+                        color = Color(0xFFB4AA98),
+                        fontSize = 13.sp,
+                    )
+                }
                 ToolbarBtn("✕", "Close tower card", "pad-close", false, 46, onClose)
             }
-            Spacer(Modifier.height(2.dp))
+
+            // Next-level stat preview pill
+            if (hud.selectedUpgradePreview.isNotEmpty()) {
+                val prevShape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(prevShape)
+                        .background(Color(0xB8181D2B))
+                        .border(1.dp, Color(0x668A6A3A), prevShape)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = hud.selectedUpgradePreview,
+                        color = Color(0xFF9FD08A),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // Row 1: Upgrade (Lv.2..Lv.5, clear 缺钱 indicator) + Sell
+            val maxed = hud.selectedTowerLevel >= 4
+            val canUp = !maxed && hud.gold >= hud.selectedUpgradeCost
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val maxed = hud.selectedTowerLevel >= 2
-                val canUp = !maxed && hud.gold >= hud.selectedUpgradeCost
-                ToolbarBtn(
-                    label = if (maxed) "已满级" else "升级 ${hud.selectedUpgradeCost}g",
+                AffordActionBtn(
+                    title = if (maxed) "已满级 Lv.5" else "升至 Lv.${lvNum + 1}",
+                    priceOrNote = if (maxed) "最高等级" else if (canUp) "${hud.selectedUpgradeCost}g" else "${hud.selectedUpgradeCost}g 缺钱",
                     desc = if (maxed) "Tower maxed" else "Upgrade tower",
                     tag = "upgrade-tower",
-                    highlighted = canUp,
-                    widthDp = 152,
+                    affordable = canUp,
+                    dimmedDisabled = maxed,
+                    widthDp = 224,
                     onClick = onUpgrade,
                 )
                 ToolbarBtn(
@@ -367,10 +422,24 @@ internal fun FloatingPadMiniCard(
                     desc = "Sell tower",
                     tag = "sell-tower",
                     highlighted = hud.sellArmed,
-                    widthDp = 152,
+                    widthDp = 166,
                     onClick = onSell,
                 )
             }
+
+            // Row 2: 3000g 5x Attack Speed Frenzy (10s)
+            val canFrenzy = hud.gold >= CinderwatchSim.FRENZY_COST
+            AffordActionBtn(
+                title = if (frenzyActive) "⚡ 狂暴加速中（续时10秒）" else "⚡ 狂暴（5倍攻速 · 10秒）",
+                priceOrNote = if (canFrenzy) "${CinderwatchSim.FRENZY_COST}g" else "${CinderwatchSim.FRENZY_COST}g 缺钱",
+                desc = "Spend 3000 gold for 5x attack speed frenzy for 10 seconds",
+                tag = "frenzy-tower",
+                affordable = canFrenzy,
+                dimmedDisabled = false,
+                widthDp = 398,
+                frenzyAccent = true,
+                onClick = onFrenzy,
+            )
         }
     }
 }
@@ -379,14 +448,122 @@ internal fun FloatingPadMiniCard(
 private fun BuildMiniBtn(kind: TowerKind, gold: Int, onBuild: (TowerKind) -> Unit) {
     val cost = kind.cost[0]
     val can = gold >= cost
-    ToolbarBtn(
-        label = "${kind.titleZh} ${cost}g",
-        desc = "Build ${kind.titleEn} for $cost gold",
-        tag = "build-${kind.key}",
-        highlighted = can,
-        widthDp = 152,
+    val shape = RoundedCornerShape(16.dp)
+    val bgColor = if (can) Color(0xCC241C10) else Color(0xB8111319)
+    val borderColor = if (can) Color(0xFFE8B04A) else Color(0x664A4240)
+    val titleColor = if (can) Color(0xFFFFE6A8) else Color(0xFF706B66)
+    val priceColor = if (can) Color(0xFFFFC95C) else Color(0xFFE8594F)
+    val descColor = if (can) Color(0xFFC9BEA8) else Color(0xFF5D5956)
+
+    Button(
+        modifier = Modifier
+            .width(195.dp)
+            .height(64.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(if (can) 1.5.dp else 1.dp, borderColor, shape)
+            .semantics { contentDescription = "Build ${kind.titleEn} for $cost gold" }
+            .testTag("build-${kind.key}"),
         onClick = { onBuild(kind) },
-    )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = kind.titleZh,
+                    color = titleColor,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (can) "${cost}g" else "${cost}g 缺钱",
+                    color = priceColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = kind.descZh,
+                color = descColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AffordActionBtn(
+    title: String,
+    priceOrNote: String,
+    desc: String,
+    tag: String,
+    affordable: Boolean,
+    dimmedDisabled: Boolean,
+    widthDp: Int,
+    frenzyAccent: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val bgColor = when {
+        dimmedDisabled -> Color(0xAA161820)
+        affordable && frenzyAccent -> Color(0xCC4A190C)
+        affordable -> Color(0xCC241C10)
+        else -> Color(0xB8111319)
+    }
+    val borderColor = when {
+        dimmedDisabled -> Color(0x55524C44)
+        affordable && frenzyAccent -> Color(0xFFFF7A2F)
+        affordable -> Color(0xFFE8B04A)
+        else -> Color(0x664A4240)
+    }
+    val titleColor = when {
+        dimmedDisabled -> Color(0xFF9C9488)
+        affordable && frenzyAccent -> Color(0xFFFFE082)
+        affordable -> Color(0xFFFFE6A8)
+        else -> Color(0xFF706B66)
+    }
+    val priceColor = when {
+        dimmedDisabled -> Color(0xFF8B8478)
+        affordable -> Color(0xFFFFC95C)
+        else -> Color(0xFFE8594F)
+    }
+    Button(
+        modifier = Modifier
+            .width(widthDp.dp)
+            .height(50.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(if (affordable) 1.5.dp else 1.dp, borderColor, shape)
+            .semantics { contentDescription = desc }
+            .testTag(tag),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                color = titleColor,
+                fontSize = 15.sp,
+                fontWeight = if (affordable) FontWeight.Bold else FontWeight.Medium,
+            )
+            Text(
+                text = priceOrNote,
+                color = priceColor,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
 }
 
 @Composable
